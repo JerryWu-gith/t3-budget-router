@@ -12,8 +12,8 @@ Astra Medium 默认主控。Codex 进入红区且 Gemini 配额可用时，短�
 
 | 场景 | 优先选择 | 备选 |
 |---|---|---|
-| 独立的小型检索 | Luna | Helium 或可选 Kimi |
-| 大范围搜索、测试结果整理 | Helium | 额度紧张时使用 Kimi，可用时回退 Luna |
+| 独立小任务和小型检索 | Helium | Gemini 受保护时用 Luna，片段分析可用 Kimi |
+| 大范围搜索、测试结果整理 | Helium | Gemini 额度紧张时使用 Kimi，可用时回退 Luna |
 | 独立实现 | Astra Medium | Neon Medium |
 | 两个订阅均耗尽 | 跳过不可用任务 | Kimi 仅分析筛选后的片段 |
 

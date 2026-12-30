@@ -39,6 +39,23 @@ class Routing(unittest.TestCase):
                         if item["action"] == "kimi":
                             self.assertTrue(ready and slot in ("light", "scout_or_dirty_loop"))
 
+    def test_helium_first(self):
+        for codex in (0, 40, 95):
+            for gemini in (40, 95):
+                for ready in (False, True):
+                    targets = b.route(CFG, q(codex), q(gemini), ready)
+                    for slot in ("light", "scout_or_dirty_loop"):
+                        self.assertEqual(targets[slot]["delegate_target"]["model"], "gemini-helium-medium")
+
+    def test_helium_reserve(self):
+        for gemini in (q(25), q(90, 20), q(None)):
+            targets = b.route(CFG, q(90), gemini, True)
+            self.assertEqual(targets["light"]["delegate_target"]["model"], "gpt-6-luna")
+            self.assertEqual(targets["scout_or_dirty_loop"]["action"], "kimi")
+        targets = b.route(CFG, q(90), q(80), True, risk=True)
+        self.assertEqual(targets["light"]["delegate_target"]["model"], "gemini-helium-medium")
+        self.assertEqual(targets["scout_or_dirty_loop"]["action"], "kimi")
+
     def test_both_empty(self):
         r = b.route(CFG, q(0), q(0), True)
         self.assertEqual(r["light"]["action"], "kimi")

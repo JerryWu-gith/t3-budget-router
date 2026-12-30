@@ -33,7 +33,7 @@ python3 ~/.agents/skills/budget-router/budget.py
 
 Use the lightest slot from recommended_targets. Keep the current main thread for synthesis, coupled changes, or small work. Never escalate effort to High automatically, including on retries. Never start a second delegate just to confirm the first one.
 
-- light for a small independent lookup. Prefer T0 when the answer is already in context.
+- light for small independent tasks and lookups. Both scout slots prefer Helium when quota permits. Prefer T0 when the answer is already in context.
 - scout_or_dirty_loop for broad searches and noisy test output. Run tests locally before summarizing.
 - deep_architecture for a single bounded Medium analysis only if it provides an independent review. Skip redundant same-model delegation.
 - isolated_implementation for an independent slice. Use a worktree only for conflicting edits.

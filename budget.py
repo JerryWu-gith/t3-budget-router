@@ -317,12 +317,10 @@ def route(cfg, c, g, kimi_ready, risk=False):
         r = roles[name]
         return dict(action="delegate", label=r["label"], delegate_target=to_delegate_target(r))
 
-    light = "fast_scout_codex" if co else ("fast_scout_offload" if not reserve else None)
-    bulk = "fast_scout_offload" if not reserve and not risk else light
-    if reserve or risk or (cz != "green" and gz != "green"):
-        bulk = None if kimi_ready else light
-    if cz != "green" and not reserve and not risk:
-        light = "fast_scout_offload"
+    # Codex pressure alone should never divert scouts away from Helium.
+    luna = "fast_scout_codex" if co else None
+    light = luna if reserve else "fast_scout_offload"
+    bulk = None if kimi_ready and (reserve or risk) else light
 
     def scout(name):
         if not name and kimi_ready:
@@ -460,7 +458,7 @@ def main():
     print(json.dumps(dict(version=2, codex_zone=classify_zone(c, cfg["policy"]),
         antigravity_zone=classify_zone(g, cfg["policy"]), quotas=dict(codex=c, antigravity=g),
         thread=info, forecast=predictions, kimi_ready=ready,
-        recommended_targets=route(cfg, c, g, ready, any(x.get("at_risk") for x in predictions.values())),
+        recommended_targets=route(cfg, c, g, ready, predictions["antigravity"].get("at_risk", False)),
         main_switch=decision(info, cfg, c, g, args.no_auto_switch)), ensure_ascii=False, indent=2))
 
 

@@ -12,8 +12,8 @@ Astra Medium leads. Neon Medium takes over after a short turn when Codex is red 
 
 | Work | First choice | Alternatives |
 |---|---|---|
-| Small independent lookup | Luna | Helium or optional Kimi |
-| Large search and noisy test evidence | Helium | Kimi under pressure, Luna if available |
+| Small independent task or lookup | Helium | Luna during Gemini reserve, optional Kimi for excerpts |
+| Large search and noisy test evidence | Helium | Kimi under Gemini pressure, Luna if available |
 | Implementation | Astra Medium | Neon Medium |
 | Both subscriptions exhausted | Skip unavailable work | Kimi for excerpt analysis only |
 
