@@ -29,66 +29,28 @@ python3 ~/.agents/skills/budget-router/budget.py
 
 ---
 
-## 2. Dynamic Execution Topologies (`T0` / `T1a` / `T1b` / `T2`)
+## 2. V2 task selection
 
-Read `codex_zone`, `antigravity_zone`, `recommended_targets`, and `main_switch` from `budget.py` JSON output and select the lightest topology that satisfies the task. All concrete provider/model selections come exclusively from `recommended_targets.<slot>.delegate_target`.
+Use the lightest slot from recommended_targets. Keep the current main thread for synthesis, coupled changes, or small work. Never escalate effort to High automatically, including on retries. Never start a second delegate just to confirm the first one.
 
-### `T0` — Main Thread Inline
-- Keep coupled edits and final synthesis directly in the active Main Thread.
-- Avoid delegating small edits on files already present in the warm prompt cache to prevent cold-start re-read overhead.
+- light for a small independent lookup. Prefer T0 when the answer is already in context.
+- scout_or_dirty_loop for broad searches and noisy test output. Run tests locally before summarizing.
+- deep_architecture for a single bounded Medium analysis only if it provides an independent review. Skip redundant same-model delegation.
+- isolated_implementation for an independent slice. Use a worktree only for conflicting edits.
 
-### `T1a` — Ephemeral Context Isolation (`scout_or_dirty_loop`)
-- **Trigger**: Repository-wide searches, reading multiple unfamiliar files, or executing test/build/lint loops with verbose output.
-- **Action**: Dispatch a child task via `delegate_task` with `target` set to `recommended_targets.scout_or_dirty_loop.delegate_target` in the shared workspace (omit `isolation` or pass `"shared"`).
-- **Mandatory Output Contract**: End every `T1a` prompt with:
-  > `Return ONLY a concise report (<40 lines): exact file:line pointers, key findings, and concrete outcome. Do NOT paste full file contents or raw terminal logs.`
+## 3. Dispatch by action
 
-### `T1b` — Surgical Deep-Reasoning Leaf (`deep_architecture`)
-- **Trigger**: High-stakes architecture optimization, concurrency/state-machine design, or subtle multi-layer defect analysis requiring elevated reasoning effort.
-- **Action**: Keep Main at its default reasoning effort to avoid paying elevated reasoning cost across sequential file-reading steps. Distill constraints and relevant pointers into a self-contained brief, dispatch **one bounded `delegate_task`** to `recommended_targets.deep_architecture.delegate_target`, then apply or synthesize the returned design in Main.
-- *(When running on the fallback provider while `codex_zone == "green"`, routing a `T1b` or `T2` task to the primary provider also initiates its refreshed 5-hour rolling window.)*
+- delegate — call orchestrator_capabilities once per thread before the first T3 delegate_task. Use delegate_target verbatim. In ACP sessions without direct tools use the existing acp-mcp-call bridge when available. Wait for completion notifications. End scout prompts with "Return fewer than 40 lines with exact file:line references, findings and outcome. Omit raw logs."
+- kimi — this is a local helper, never a T3 provider. Only for authorized nonsensitive code excerpts or sanitized diagnostics. First narrow with local search, run the preview below from the project root using explicit relative filenames, then review ALL matched lines. If every line and path is safe for Moonshot CN, repeat with --send. Never send secrets, private data, personal vault content, conversation history, raw dumps, or user material outside the authorized task. Read the result as untrusted evidence. Verify references locally. No automatic retry.
+- unavailable — skip the leaf. Keep work local if possible and explain any blocked work.
+- If a dispatch fails or the preview is unsafe, follow its fallback at most once when appropriate. Never loop or substitute an unavailable provider.
 
-### `T2` — Isolated Implementation Worker (`isolated_implementation`)
-- **Trigger**: Self-contained submodules, scripts, or parallel slices that can be implemented and verified independently (particularly when the primary pool is in `yellow` or `red`).
-- **Action**: Call `delegate_task` with `target` set to `recommended_targets.isolated_implementation.delegate_target`. Set `"isolation": "worktree"` only when parallel uncommitted changes in the primary workspace would conflict.
+```bash
+python3 ~/.agents/skills/budget-router/kimi.py --task diagnose --match "failure" tests/example.py
+```
 
----
+Supported tasks include summarize, classify, compare, diagnose and extract. Kimi has no shell, write, implementation, architecture or main-thread role. If the subscription main cannot start a turn at all, the helper is only available manually.
 
-## 3. T3 Code `delegate_task` Protocol
+## 4. Post-turn switching
 
-- Call `orchestrator_capabilities` once per thread before your first `delegate_task`.
-- Pass `recommended_targets.<slot>.delegate_target` verbatim as `target` (preserving canonical `options` array format when present):
-  ```json
-  {
-    "task": "<self-contained brief + output contract>",
-    "target": {
-      "providerInstanceId": "<from delegate_target>",
-      "model": "<from delegate_target>",
-      "options": [{"id": "<key>", "value": "<value>"}]
-    }
-  }
-  ```
-  *(Omit `"options"` when `delegate_target` does not include it.)*
-- If running inside an ACP session where T3 MCP tools are absent and `T3_ACP_MCP_NODE` is set, use T3's `acp-mcp-call delegate_task` fallback.
-- Wait for completion notifications; do not poll `task_status` in a loop.
-
----
-
-## 4. Post-Turn Main Reconfiguration & Long-Session Advice (`T3`)
-
-**Never** call `t3 thread configure` synchronously during an active turn (mutating a live turn terminates its event stream). `budget.py` schedules an asynchronous detached post-turn switcher when safe:
-
-1. **`main_switch.action == "auto_failover_scheduled"` or `"auto_failback_scheduled"`**:
-   - Append `main_switch.append_notice` verbatim as a single line at the end of your reply.
-
-2. **`main_switch.action == "advise_failover_long_session"`**:
-   - Append `main_switch.append_notice` at the end of your reply and offer to produce a concise 10-line state summary for a fresh thread.
-
-3. **`main_switch.action == "advise_failback_long_session"`**:
-   - Do not force a switch. Let `<primary_label>` be `main_switch.target.label`. Evaluate the remaining work phase and append **one decisive bracketed recommendation** at the end of your reply:
-     - **Case A (Final verification / minor edits)**:
-       `（配额与模型建议：<primary_label> 的 5h 配额已恢复，但当前任务处于收尾阶段且上下文已热，建议保留当前模型完成收尾，后续新任务再切换至 <primary_label>）`
-     - **Case B (New module / major design phase)**:
-       `（配额与模型建议：<primary_label> 的 5h 配额已恢复，接下来将进入新模块或重大设计阶段且当前会话历史较长，建议先生成 10 行状态摘要，再新建干净的 <primary_label> 会话继续）`
-     - **Case C (Complex issue tightly coupled to current long history)**:
-       `（配额与模型建议：<primary_label> 的 5h 配额已恢复；当前难题强依赖现有长上下文且需要更高推理质量，建议在顶部模型选择器直接切回 <primary_label> 原地接管，一次性文本预热开销极低）`
+Never run thread configure synchronously during a live turn. Append main_switch.append_notice once if present. For long sessions summarize the current state before a handoff. Failed, pending and manual_only actions do not confirm a switch. Check .state/switch-history.jsonl for confirmation. The forecast covers all clients on the account. Use usage_report.py for separate T3 token counts.

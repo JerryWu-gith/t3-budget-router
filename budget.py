@@ -5,6 +5,10 @@ Pure Python 3.9+ stdlib, zero third-party dependencies.
 """
 
 import argparse
+import fcntl
+import sqlite3
+import hashlib
+from usage_report import context_tokens
 import concurrent.futures
 import datetime as dt
 import json
@@ -61,6 +65,8 @@ def run_json_cmd(cmd: List[str], timeout: float = 7.0) -> Tuple[Optional[Dict[st
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except Exception as exc:
         return None, str(exc)
+    if proc.returncode != 0:
+        return None, "command failed"
     out = (proc.stdout or "").strip()
     if not out:
         return None, (proc.stderr or f"empty output (code {proc.returncode})").strip()
@@ -74,197 +80,134 @@ def run_json_cmd(cmd: List[str], timeout: float = 7.0) -> Tuple[Optional[Dict[st
         return None, f"json decode error: {exc}"
 
 
-def compute_window_metrics(
-    used_pct: float,
-    remaining_pct: float,
-    resets_at_str: Optional[str],
-    duration_mins: float,
-    now: dt.datetime,
-    policy: Dict[str, Any],
-) -> Dict[str, Any]:
-    resets_at = parse_iso_utc(resets_at_str)
-    fresh_unstarted = False
-    if resets_at is not None and now >= resets_at:
-        # Cached pre-reset reading has already expired -> bucket is 100% fresh and waiting to start
-        used_pct = 0.0
-        remaining_pct = 100.0
-        mins_to_reset = duration_mins
-        fresh_unstarted = True
-        pressure = 0.0
-    elif resets_at is not None:
-        mins_to_reset = max(0.0, (resets_at - now).total_seconds() / 60.0)
-        elapsed_mins = max(0.0, duration_mins - mins_to_reset)
-        elapsed_frac = max(0.10, min(1.0, elapsed_mins / max(1.0, duration_mins)))
-        pressure = round((used_pct / 100.0) / elapsed_frac, 2)
-    else:
-        mins_to_reset = duration_mins
-        pressure = round(used_pct / 50.0, 2)
-
-    return {
-        "used_pct": round(used_pct, 1),
-        "remaining_pct": round(remaining_pct, 1),
-        "mins_to_reset": round(mins_to_reset, 1),
-        "resets_at": resets_at.isoformat() if resets_at else None,
-        "pressure": pressure,
-        "fresh_unstarted": fresh_unstarted,
-    }
+def window(used, reset, duration, now):
+    used, duration = float(used), float(duration)
+    if not 0 <= used <= 100 or not 0 < duration <= 100000:
+        raise ValueError("invalid quota")
+    at = parse_iso_utc(reset)
+    if reset and (not at or at <= now):
+        raise ValueError("unconfirmed reset")
+    minutes = (at - now).total_seconds() / 60 if at else duration
+    elapsed = max(.1, 1 - minutes / duration)
+    return dict(used_pct=used, remaining_pct=100-used, mins_to_reset=round(minutes, 2),
+                resets_at=reset, pressure=round(used / 100 / elapsed, 3) if at else used / 50)
 
 
-def fetch_t3_limits() -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    return run_json_cmd([T3_BIN, "usage", "limits"], timeout=6.0)
+def from_t3(data, driver, now, policy):
+    accounts = [a for a in data["accounts"] if a.get("driver") == driver]
+    if len(accounts) != 1:
+        raise ValueError("ambiguous account")
+    limits = accounts[0]["limits"]
+    checked = parse_iso_utc(limits.get("checkedAt"))
+    ttl = policy["codex_max_stale_secs" if driver == "codex" else "t3_agy_max_stale_secs"]
+    if not checked or not -30 <= (now-checked).total_seconds() <= ttl:
+        raise ValueError("stale")
+    buckets = {w["id"]: w for w in limits["windows"]}
+    keys = ("primary", "secondary") if driver == "codex" else ("gemini-5h", "gemini-weekly")
+
+    def read(key, duration):
+        w = buckets[key]
+        used = w["usedPercent"] if "usedPercent" in w else 100-float(w["remainingPercent"])
+        return window(used, w.get("resetsAt"), w.get("windowDurationMins", duration), now)
+
+    return dict(available=True, source="t3_limits", checked_at=checked.timestamp(),
+                window_5h=read(keys[0], 300), window_weekly=read(keys[1], 10080))
 
 
-def fetch_codex_quota(
-    now: dt.datetime,
-    policy: Dict[str, Any],
-    t3_result: Optional[Tuple[Optional[Dict[str, Any]], Optional[str]]] = None,
-) -> Dict[str, Any]:
-    data, err = t3_result if t3_result is not None else fetch_t3_limits()
-    if not data:
-        return {"available": False, "error": err}
-    acct = None
-    for a in data.get("accounts", []):
-        if a.get("driver") == "codex" or "codex" in str(a.get("id", "")).lower():
-            acct = a
+def local_codex(now, policy):
+    # Single local Plus account only. Inspect recent event tails, never persist messages.
+    root = pathlib.Path.home() / ".codex/sessions"
+    ttl = policy["codex_max_stale_secs"]
+    # Include resumed sessions started on earlier dates.
+    candidates = list(root.glob("*/*/*/*.jsonl"))
+    best = None
+    for path in sorted(set(candidates), key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
+        if now.timestamp()-path.stat().st_mtime > ttl:
             break
-    if not acct:
-        return {"available": False, "error": "codex account not found in t3 usage limits"}
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size-1048576))
+            for line in reversed(f.readlines()):
+                if b'"rate_limits"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                    p = event["payload"]
+                    if p.get("type") != "token_count":
+                        continue
+                    r = p.get("rate_limits") or {}
+                    if r.get("limit_id") != "codex" or r.get("plan_type") != "plus":
+                        continue
+                    stamp = parse_iso_utc(event["timestamp"])
+                    if not stamp or not -30 <= (now-stamp).total_seconds() <= ttl:
+                        continue
+                    if not best or stamp > best[0]:
+                        best = stamp, r
+                    break
+                except (ValueError, KeyError, AttributeError, TypeError):
+                    continue
+    if not best:
+        raise ValueError("no recent quota events")
+    stamp, limits = best
 
-    windows = acct.get("limits", {}).get("windows", [])
-    w_5h = next((w for w in windows if w.get("kind") == "session" or w.get("id") == "primary"), None)
-    w_wk = next((w for w in windows if w.get("kind") == "weekly" or w.get("id") == "secondary"), None)
-    if not w_5h:
-        return {"available": False, "error": "codex 5h window missing"}
+    def read(key):
+        w = limits[key]
+        reset = dt.datetime.fromtimestamp(w["resets_at"], dt.timezone.utc)
+        return window(w["used_percent"], reset.isoformat(), w["window_minutes"], now)
 
-    m_5h = compute_window_metrics(
-        float(w_5h.get("usedPercent", 0.0)),
-        float(w_5h.get("remainingPercent", 100.0)),
-        w_5h.get("resetsAt"),
-        float(w_5h.get("windowDurationMins", 300.0)),
-        now,
-        policy,
-    )
-    m_wk = (
-        compute_window_metrics(
-            float(w_wk.get("usedPercent", 0.0)),
-            float(w_wk.get("remainingPercent", 100.0)),
-            w_wk.get("resetsAt"),
-            float(w_wk.get("windowDurationMins", 10080.0)),
-            now,
-            policy,
-        )
-        if w_wk
-        else None
-    )
-    return {"available": True, "source": "agy_cli", "window_5h": m_5h, "window_weekly": m_wk}
-
-
-def try_antigravity_from_t3_limits(
-    t3_data: Optional[Dict[str, Any]], now: dt.datetime, policy: Dict[str, Any]
-) -> Optional[Dict[str, Any]]:
-    if not t3_data:
-        return None
-    acct = next(
-        (
-            a
-            for a in t3_data.get("accounts", [])
-            if a.get("driver") == "antigravity" or "antigravity" in str(a.get("id", "")).lower()
-        ),
-        None,
-    )
-    if not acct:
-        return None
-    limits = acct.get("limits") or {}
-    checked_at = parse_iso_utc(limits.get("checkedAt"))
-    max_stale = float(policy.get("t3_agy_max_stale_secs", 900.0))
-    if checked_at is None or (now - checked_at).total_seconds() > max_stale:
-        return None
-
-    windows = limits.get("windows") or []
-    w_5h = next((w for w in windows if w.get("id") == "gemini-5h" or w.get("kind") == "session"), None)
-    w_wk = next((w for w in windows if w.get("id") == "gemini-weekly" or w.get("kind") == "weekly"), None)
-    if not w_5h:
-        return None
-
-    used_5h = float(w_5h.get("usedPercent", 0.0))
-    rem_5h = max(0.0, 100.0 - used_5h)
-    m_5h = compute_window_metrics(
-        used_5h,
-        rem_5h,
-        w_5h.get("resetsAt"),
-        float(w_5h.get("windowDurationMins", 300.0)),
-        now,
-        policy,
-    )
-    m_wk = None
-    if w_wk:
-        used_wk = float(w_wk.get("usedPercent", 0.0))
-        rem_wk = max(0.0, 100.0 - used_wk)
-        m_wk = compute_window_metrics(
-            used_wk,
-            rem_wk,
-            w_wk.get("resetsAt"),
-            float(w_wk.get("windowDurationMins", 10080.0)),
-            now,
-            policy,
-        )
-    return {"available": True, "source": "t3_limits", "window_5h": m_5h, "window_weekly": m_wk}
+    return dict(available=True, source="codex_event", checked_at=stamp.timestamp(),
+                window_5h=read("primary"), window_weekly=read("secondary"))
 
 
-def fetch_antigravity_quota(now: dt.datetime, policy: Dict[str, Any], force_refresh: bool = False) -> Dict[str, Any]:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = STATE_DIR / "agy-usage-cache.json"
-    ttl_secs = float(policy.get("agy_cache_ttl_secs", 180.0))
-
+def agy_live(now, refresh):
+    cache = STATE_DIR / "agy-usage-cache.json"
     data = None
-    err = None
-    if not force_refresh and cache_path.exists():
+    if not refresh and cache.exists() and 0 <= time.time()-cache.stat().st_mtime < 180:
         try:
-            age = time.time() - cache_path.stat().st_mtime
-            if age <= ttl_secs:
-                data = json.loads(cache_path.read_text(encoding="utf-8"))
-        except Exception:
-            data = None
-
-    if data is None:
-        data, err = run_json_cmd([AGY_BIN, "usage", "--json"], timeout=22.0)
-        if data:
-            try:
-                cache_path.write_text(json.dumps(data), encoding="utf-8")
-            except OSError:
-                pass
-        elif cache_path.exists():
-            # Fallback to stale cache up to 30 mins if transient network timeout occurs
-            try:
-                if (time.time() - cache_path.stat().st_mtime) <= 1800.0:
-                    data = json.loads(cache_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-
+            data = json.loads(cache.read_text())
+            stamp = cache.stat().st_mtime
+        except (OSError, ValueError):
+            pass
     if not data:
-        return {"available": False, "error": err}
-    groups = data.get("command", {}).get("data", {}).get("groups", [])
-    buckets: Dict[str, Dict[str, Any]] = {}
-    for g in groups:
-        for b in g.get("buckets", []):
-            if b.get("id"):
-                buckets[b["id"]] = b
+        data, _ = run_json_cmd([AGY_BIN, "usage", "--json"], timeout=22)
+        stamp = time.time()
+    buckets = {b["id"]: b for g in data["command"]["data"]["groups"] for b in g["buckets"]}
 
-    b_5h = buckets.get("gemini-5h")
-    b_wk = buckets.get("gemini-weekly")
-    if not b_5h:
-        return {"available": False, "error": "gemini-5h bucket missing in agy usage"}
+    def read(key, duration):
+        b = buckets[key]
+        return window(100*(1-float(b["remaining_fraction"])), b.get("reset_time"), duration, now)
 
-    rem_5h = float(b_5h.get("remaining_fraction", 1.0)) * 100.0
-    m_5h = compute_window_metrics(100.0 - rem_5h, rem_5h, b_5h.get("reset_time"), 300.0, now, policy)
+    q = dict(available=True, source="agy_cli", checked_at=stamp,
+             window_5h=read("gemini-5h", 300), window_weekly=read("gemini-weekly", 10080))
+    if not cache.exists() or cache.stat().st_mtime != stamp:
+        tmp = cache.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(cache)
+    return q
 
-    m_wk = None
-    if b_wk:
-        rem_wk = float(b_wk.get("remaining_fraction", 1.0)) * 100.0
-        m_wk = compute_window_metrics(100.0 - rem_wk, rem_wk, b_wk.get("reset_time"), 10080.0, now, policy)
 
-    return {"available": True, "source": "agy_cli", "window_5h": m_5h, "window_weekly": m_wk}
+INVALID = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError)
 
+
+def quotas(policy, refresh=False):
+    data, _ = run_json_cmd([T3_BIN, "usage", "limits"], timeout=6)
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        c = from_t3(data, "codex", now, policy)
+    except INVALID:
+        try:
+            if data and len([a for a in data.get("accounts", []) if a.get("driver") == "codex"]) > 1:
+                raise ValueError("ambiguous account")
+            c = local_codex(now, policy)
+        except INVALID:
+            c = {"available": False}
+    try:
+        g = from_t3(None if refresh else data, "antigravity", now, policy)
+    except INVALID:
+        try:
+            g = agy_live(now, refresh)
+        except INVALID:
+            g = {"available": False}
+    return c, g
 
 def get_effective_pressure(quota: Dict[str, Any], policy: Dict[str, Any]) -> float:
     if not quota.get("available"):
@@ -330,278 +273,196 @@ def inspect_current_thread(thread_id: str, max_msgs: int) -> Optional[Dict[str, 
         "model": t.get("model"),
         "pending_requests": int(t.get("pendingRequestCount") or 0),
         "sampled_message_count": len(msgs),
+        "context_tokens": context_tokens(thread_id) if max_msgs else None,
+        "run_id": t.get("latestRunId"),
+        "message_bytes": len(json.dumps(msgs, ensure_ascii=False).encode()),
         "is_subagent": bool(t.get("parentThreadId") or t.get("relationshipToParent") == "subagent"),
     }
 
 
-def spawn_post_turn_switch(thread_id: str, role_cfg: Dict[str, Any], reason: str) -> bool:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)
-    lock_path = STATE_DIR / f"switch-{safe_id}.lock"
-    if lock_path.exists():
-        try:
-            age = time.time() - lock_path.stat().st_mtime
-            if age < 180:
-                return True
-        except OSError:
-            pass
+def forecast(db, provider, quota, target):
+    if not quota.get("available"):
+        return {}
+    w = quota["window_5h"]
+    ts = quota["checked_at"]
+    db.execute("CREATE TABLE IF NOT EXISTS samples(provider,ts,reset,used,PRIMARY KEY(provider,ts))")
+    db.execute("DELETE FROM samples WHERE ts < ?", (ts-86400,))
+    db.execute("INSERT OR IGNORE INTO samples VALUES(?,?,?,?)", (provider, ts, w["resets_at"], w["used_pct"]))
+    out = {"scope": "account", "target_minutes": target}
+    if not w["resets_at"]:
+        return out
+    for minutes in (15, 30):
+        row = db.execute("SELECT ts,used FROM samples WHERE provider=? AND reset=? AND ts BETWEEN ? AND ? ORDER BY ts LIMIT 1",
+                         (provider, w["resets_at"], ts-60*minutes, ts-300)).fetchone()
+        if row and w["used_pct"] > row[1]:
+            rate = (w["used_pct"]-row[1])*60/(ts-row[0])
+            out[f"rate_{minutes}m_pct_per_min"] = round(rate, 4)
+            out["minutes_left_at_current_rate"] = round(w["remaining_pct"]/rate, 1)
+            out["at_risk"] = out["minutes_left_at_current_rate"] < min(target, w["mins_to_reset"])
+    return out
 
-    cmd = [
-        sys.executable,
-        str(pathlib.Path(__file__).resolve()),
-        "--_detached-switch",
-        "--thread-id",
-        thread_id,
-        "--target-json",
-        json.dumps(role_cfg),
-        "--reason",
-        reason,
-    ]
+
+def route(cfg, c, g, kimi_ready, risk=False):
+    p, roles = cfg["policy"], cfg["roles"]
+    cz, gz = classify_zone(c, p), classify_zone(g, p)
+    co, go = cz in ("green", "yellow"), gz in ("green", "yellow")
+    reserve = not go or g["window_5h"]["remaining_pct"] <= p["gemini_reserve_pct"] or (
+        g["window_weekly"]["remaining_pct"] <= p["gemini_weekly_reserve_pct"])
+    prefer_g = go and (not co or (not reserve and cz == "yellow" and
+                       get_effective_pressure(g, p) < get_effective_pressure(c, p)))
+
+    def leaf(name):
+        if not name:
+            return {"action": "unavailable"}
+        r = roles[name]
+        return dict(action="delegate", label=r["label"], delegate_target=to_delegate_target(r))
+
+    light = "fast_scout_codex" if co else ("fast_scout_offload" if not reserve else None)
+    bulk = "fast_scout_offload" if not reserve and not risk else light
+    if reserve or risk or (cz != "green" and gz != "green"):
+        bulk = None if kimi_ready else light
+    if cz != "green" and not reserve and not risk:
+        light = "fast_scout_offload"
+
+    def scout(name):
+        if not name and kimi_ready:
+            return {"action": "kimi", "fallback": leaf("fast_scout_codex" if co else None)}
+        result = leaf(name)
+        if kimi_ready:
+            result["fallback"] = {"action": "kimi"}
+        return result
+
+    deep = impl = None
+    if prefer_g:
+        impl = "fallback_main"
+        deep = "deep_reasoning_offload" if not reserve and g["window_5h"]["remaining_pct"] >= p["carbon_min_pct"] else impl
+    elif co:
+        deep, impl = "deep_reasoning_primary", "primary_main"
+    return dict(light=scout(light), scout_or_dirty_loop=scout(bulk),
+                deep_architecture=leaf(deep), isolated_implementation=leaf(impl))
+
+
+def switch_plan(info, c, g, cfg):
+    if not info or info.get("is_subagent"):
+        return None
+    p = cfg["policy"]
+    cz, gz = classify_zone(c, p), classify_zone(g, p)
+    if info["provider"] == "codex" and cz == "red" and gz in ("green", "yellow"):
+        return "failover", "fallback_main"
+    if info["provider"] == "antigravity" and (
+            (cz == "green" and c["window_5h"]["remaining_pct"] >= p["auto_failback_min_codex_remaining_pct"])
+            or (gz == "red" and cz in ("green", "yellow"))):
+        return "failback", "primary_main"
+    return None
+
+
+def short(info, cfg, direction):
+    return (info["sampled_message_count"] <= cfg["policy"][f"auto_{direction}_max_messages"]
+            and (info.get("context_tokens") or 0) <= cfg["policy"]["max_switch_tokens"]
+            and info.get("message_bytes", 0) <= 96000)
+
+
+def schedule(info, plan):
+    thread = info["thread_id"]
+    lock = STATE_DIR / (hashlib.sha256(thread.encode()).hexdigest()+".lock")
     try:
-        subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return True
-    except Exception:
-        return False
+        with lock.open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            subprocess.Popen([sys.executable, str(SKILL_DIR/"budget.py"), "--thread-id", thread,
+                              "--worker", json.dumps([info, plan]), "--lock-fd", str(f.fileno())],
+                             pass_fds=(f.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "scheduled"
+    except BlockingIOError:
+        return "pending"
+    except OSError:
+        return "failed"
 
 
-def run_detached_switcher(thread_id: str, role_cfg: Dict[str, Any], reason: str) -> int:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)
-    lock_path = STATE_DIR / f"switch-{safe_id}.lock"
-    log_path = STATE_DIR / "switch-history.jsonl"
-
-    try:
-        lock_path.write_text(str(os.getpid()))
-        idle_streak = 0
-        deadline = time.time() + 180.0
-        time.sleep(2.0)
-
-        while time.time() < deadline:
-            info = inspect_current_thread(thread_id, 0)
-            if info:
-                st = str(info.get("status") or "").lower()
-                pending = int(info.get("pending_requests") or 0)
-                if st in ("idle", "completed", "ready", "settled") and pending == 0:
-                    idle_streak += 1
-                    if idle_streak >= 2:
-                        break
-                else:
-                    idle_streak = 0
-            time.sleep(1.5)
-
-        if idle_streak >= 2:
-            cfg_cmd = [
-                T3_BIN,
-                "thread",
-                "configure",
-                thread_id,
-                "--provider",
-                role_cfg["provider"],
-                "--model",
-                role_cfg["model"],
-            ]
-            for k, v in (role_cfg.get("options") or {}).items():
-                cfg_cmd.extend(["--option", f"{k}={v}"])
-            proc = subprocess.run(cfg_cmd, capture_output=True, text=True, timeout=10.0)
-            rec = {
-                "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "thread_id": thread_id,
-                "reason": reason,
-                "target": role_cfg,
-                "ok": proc.returncode == 0,
-                "output": (proc.stdout or proc.stderr or "").strip()[:200],
-            }
-        else:
-            rec = {
-                "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "thread_id": thread_id,
-                "reason": reason,
-                "target": role_cfg,
-                "ok": False,
-                "output": "timed out waiting for turn to settle",
-            }
-
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    finally:
-        try:
-            lock_path.unlink()
-        except OSError:
-            pass
-    return 0
+def worker(cfg, original, plan):
+    thread = original["thread_id"]
+    target = cfg["roles"][plan[1]]
+    deadline = time.monotonic()+180
+    streak = 0
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        t = inspect_current_thread(thread, 0)
+        if t and any(t[k] != original[k] for k in ("model", "provider", "run_id")):
+            return "changed"
+        streak = streak+1 if idle(t) else 0
+        if streak >= 2:
+            c, g = quotas(cfg["policy"])
+            t = inspect_current_thread(thread, 40)
+            if (not idle(t) or t["run_id"] != original["run_id"] or t["model"] != original["model"] or t["provider"] != original["provider"]
+                    or not short(t, cfg, plan[0]) or switch_plan(t, c, g, cfg) != tuple(plan)):
+                return "cancelled"
+            cmd = [T3_BIN, "thread", "configure", thread, "--provider", target["provider"], "--model", target["model"]]
+            for k, v in target.get("options", {}).items():
+                cmd.extend(["--option", f"{k}={v}"])
+            if subprocess.run(cmd, capture_output=True, timeout=10).returncode:
+                return "failed"
+            after = inspect_current_thread(thread, 0)
+            return "verified" if after and after["provider"] == target["provider"] and after["model"] == target["model"] else "unverified"
+    return "timeout"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Quota-aware router for T3 Code (Codex + Antigravity)")
-    parser.add_argument("--thread-id", default=None, help="Explicit T3 thread ID (defaults to T3CODE_THREAD_ID env)")
-    parser.add_argument("--no-auto-switch", action="store_true", help="Report recommendations without scheduling switch")
-    parser.add_argument("--refresh", action="store_true", help="Bypass 3-minute local Antigravity usage cache")
-    parser.add_argument("--_detached-switch", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--target-json", default="", help=argparse.SUPPRESS)
-    parser.add_argument("--reason", default="", help=argparse.SUPPRESS)
+def idle(t):
+    return t and not t["pending_requests"] and str(t["status"]).lower() in ("idle", "completed", "ready", "settled")
+
+
+def decision(info, cfg, c, g, disabled):
+    plan = switch_plan(info, c, g, cfg)
+    if not plan:
+        return {"action": "keep_current"}
+    direction, role = plan
+    target = cfg["roles"][role]
+    if disabled or not cfg["policy"]["auto_switch_enabled"]:
+        return dict(action="manual_only", target=target)
+    if not short(info, cfg, direction):
+        return dict(action=f"advise_{direction}_long_session", target=target,
+                    append_notice=f"（长会话未自动切换，建议先交接到 {target['label']}。）")
+    state = schedule(info, plan)
+    if state != "scheduled":
+        return dict(action="switch_"+state, target=target, append_notice="（自动切换未启动，请检查路由日志。）" if state == "failed" else None)
+    return dict(action=f"auto_{direction}_scheduled", target=target,
+                append_notice=f"（已安排回合结束后复核配额，条件仍满足时切换至 {target['label']}。）")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--thread-id", default=os.getenv("T3CODE_THREAD_ID"))
+    parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--no-auto-switch", action="store_true")
+    parser.add_argument("--worker", help=argparse.SUPPRESS)
+    parser.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
-
-    if args._detached_switch:
-        return run_detached_switcher(args.thread_id, json.loads(args.target_json), args.reason)
-
-    cfg = json.loads(MODELS_PATH.read_text(encoding="utf-8"))
-    roles = cfg["roles"]
-    policy = cfg["policy"]
-    now = dt.datetime.now(dt.timezone.utc)
-
-    thread_id = args.thread_id or os.environ.get("T3CODE_THREAD_ID")
-    max_probe = max(
-        int(policy.get("auto_failback_max_messages", 24)),
-        int(policy.get("auto_failover_max_messages", 36)),
-    ) + 2
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        fut_t3 = pool.submit(fetch_t3_limits)
-        fut_thread = pool.submit(inspect_current_thread, thread_id, max_probe) if thread_id else None
-        t3_res = fut_t3.result()
-        thread_info = fut_thread.result() if fut_thread else None
-
-    codex_q = fetch_codex_quota(now, policy, t3_res)
-    agy_q = None if args.refresh else try_antigravity_from_t3_limits(t3_res[0], now, policy)
-    if agy_q is None:
-        agy_q = fetch_antigravity_quota(now, policy, args.refresh)
-
-    codex_zone = classify_zone(codex_q, policy)
-    agy_zone = classify_zone(agy_q, policy)
-    codex_eff_p = get_effective_pressure(codex_q, policy)
-    agy_eff_p = get_effective_pressure(agy_q, policy)
-
-    # 1. T1 Scout / Dirty-Loop Target
-    if agy_zone != "red":
-        scout_role = roles["fast_scout_offload"]
-    else:
-        scout_role = roles["fast_scout_codex"]
-
-    can_prefer_agy_in_yellow = agy_zone == "green" or (
-        agy_zone == "yellow" and agy_eff_p <= codex_eff_p
-    )
-
-    # 2. Surgical Deep-Architecture Target
-    if codex_zone == "green":
-        arch_role = roles["deep_reasoning_primary"]
-        arch_reason = "codex_green"
-    elif codex_zone == "red" and agy_zone != "red":
-        arch_role = roles["deep_reasoning_offload"]
-        arch_reason = "codex_red_offload_to_antigravity"
-    elif codex_zone == "yellow" and can_prefer_agy_in_yellow:
-        arch_role = roles["deep_reasoning_offload"]
-        arch_reason = "codex_yellow_offload_to_antigravity"
-    else:
-        arch_role = roles["deep_reasoning_primary"]
-        arch_reason = "keep_codex_lower_combined_weekly_5h_pressure"
-
-    # 3. Isolated Implementation Leaf Target (T2)
-    if (codex_zone == "red" and agy_zone != "red") or (
-        codex_zone == "yellow" and can_prefer_agy_in_yellow
-    ):
-        impl_role = roles["fallback_main"]
-    else:
-        impl_role = roles["primary_main"]
-
-    # 4. Main Thread Failover / Failback Evaluation
-    main_switch: Dict[str, Any] = {"action": "keep_current"}
-    auto_enabled = bool(policy.get("auto_switch_enabled", True)) and not args.no_auto_switch
-
-    if thread_info and thread_info.get("provider") and not thread_info.get("is_subagent"):
-        cur_prov = thread_info["provider"]
-        msg_cnt = int(thread_info["sampled_message_count"])
-        fb_max = int(policy.get("auto_failback_max_messages", 24))
-        fo_max = int(policy.get("auto_failover_max_messages", 36))
-
-        if cur_prov == "codex" and codex_zone == "red" and agy_zone != "red":
-            c_rem = codex_q["window_5h"]["remaining_pct"] if codex_q.get("available") else 0.0
-            c_mins = codex_q["window_5h"]["mins_to_reset"] if codex_q.get("available") else 0.0
-            if auto_enabled and msg_cnt <= fo_max:
-                spawn_post_turn_switch(thread_info["thread_id"], roles["fallback_main"], "codex_red_zone_failover")
-                main_switch = {
-                    "action": "auto_failover_scheduled",
-                    "target": roles["fallback_main"],
-                    "append_notice": (
-                        f"（配额自动切换：主池 5h 余量 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
-                        f"本轮结束后将自动切换至 {roles['fallback_main']['label']}，配额恢复后自动回迁）"
-                    ),
-                }
-            else:
-                main_switch = {
-                    "action": "advise_failover_long_session",
-                    "target": roles["fallback_main"],
-                    "message_count_at_least": msg_cnt,
-                    "append_notice": (
-                        f"（配额预警：主池 5h 余量 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
-                        f"当前会话上下文较长，建议生成 10 行状态摘要后新建 {roles['fallback_main']['label']} 会话继续）"
-                    ),
-                }
-        elif (
-            cur_prov == "antigravity"
-            and codex_zone == "green"
-            and codex_q.get("available")
-            and codex_q["window_5h"]["remaining_pct"] >= float(policy.get("auto_failback_min_codex_remaining_pct", 65.0))
-        ):
-            c_rem = codex_q["window_5h"]["remaining_pct"]
-            if auto_enabled and msg_cnt <= fb_max:
-                spawn_post_turn_switch(thread_info["thread_id"], roles["primary_main"], "codex_reset_auto_failback")
-                main_switch = {
-                    "action": "auto_failback_scheduled",
-                    "target": roles["primary_main"],
-                    "append_notice": (
-                        f"（配额恢复回迁：主池 5h 配额已恢复（剩余 {c_rem}%），"
-                        f"本轮结束后将自动切回 {roles['primary_main']['label']}）"
-                    ),
-                }
-            else:
-                primary_label = roles["primary_main"]["label"]
-                main_switch = {
-                    "action": "advise_failback_long_session",
-                    "target": roles["primary_main"],
-                    "message_count_at_least": msg_cnt,
-                    "codex_remaining_pct": c_rem,
-                    "contextual_advice_guide": (
-                        "Append ONE bracketed recommendation at the end of your reply based on task phase: "
-                        "(A) Final verification / minor edits -> advise remaining on the current model to finish without cold-prefill overhead; "
-                        f"(B) Starting a new module or major design phase -> advise generating a 10-line state summary and opening a fresh {primary_label} thread; "
-                        f"(C) Complex issue tightly coupled to current long history -> advise switching to {primary_label} in the top model selector (<1% text prefill cost)."
-                    ),
-                }
-
-    result = {
-        "codex_zone": codex_zone,
-        "antigravity_zone": agy_zone,
-        "quotas": {
-            "codex": codex_q,
-            "antigravity": agy_q,
-        },
-        "thread": thread_info,
-        "recommended_targets": {
-            "scout_or_dirty_loop": {
-                "label": scout_role["label"],
-                "delegate_target": to_delegate_target(scout_role),
-            },
-            "deep_architecture": {
-                "label": arch_role["label"],
-                "reason": arch_reason,
-                "delegate_target": to_delegate_target(arch_role),
-            },
-            "isolated_implementation": {
-                "label": impl_role["label"],
-                "delegate_target": to_delegate_target(impl_role),
-            },
-        },
-        "main_switch": main_switch,
-    }
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    STATE_DIR.mkdir(mode=0o700, exist_ok=True)
+    cfg = json.loads(MODELS_PATH.read_text())
+    if args.worker:
+        os.fstat(args.lock_fd)
+        original, plan = json.loads(args.worker)
+        try:
+            result = worker(cfg, original, plan)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            result = "failed"
+        with (STATE_DIR/"switch-history.jsonl").open("a") as f:
+            print(json.dumps(dict(ts=time.time(), thread=args.thread_id, plan=plan, result=result)), file=f)
+        return
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        future = pool.submit(inspect_current_thread, args.thread_id, 40) if args.thread_id else None
+        c, g = quotas(cfg["policy"], args.refresh)
+        info = future.result() if future else None
+    with sqlite3.connect(STATE_DIR/"metrics.db") as db:
+        predictions = {name: forecast(db, name, q, cfg["policy"]["target_minutes"])
+                       for name, q in (("codex", c), ("antigravity", g))}
+    import kimi
+    ready = kimi.ready()
+    print(json.dumps(dict(version=2, codex_zone=classify_zone(c, cfg["policy"]),
+        antigravity_zone=classify_zone(g, cfg["policy"]), quotas=dict(codex=c, antigravity=g),
+        thread=info, forecast=predictions, kimi_ready=ready,
+        recommended_targets=route(cfg, c, g, ready, any(x.get("at_risk") for x in predictions.values())),
+        main_switch=decision(info, cfg, c, g, args.no_auto_switch)), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
