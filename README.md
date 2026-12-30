@@ -2,7 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md) · [MITNC-1.0](LICENSE)
 
-A lightweight router for [T3 Code](https://github.com/pingdotgg/t3code) that helps developers stretch **ChatGPT Plus and Google AI Pro** across long coding sessions. It keeps one main thread, delegates work on demand and checks both subscription limits before choosing a model.
+A lightweight, quota-aware router for [T3 Code](https://github.com/pingdotgg/t3code) that helps developers make the most of **ChatGPT Plus and Google AI Pro** during long coding sessions.
+
+The **Orchestrator–Worker** pattern keeps one main thread in charge of planning and verification. It decides when to delegate, and the router selects a model based on available quota. Temporary workers use isolated contexts and return concise findings to keep token overhead low.
 
 ## Motivation
 

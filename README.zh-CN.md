@@ -2,7 +2,9 @@
 
 [English](README.md) · **简体中文** · [MITNC-1.0](LICENSE)
 
-面向 [T3 Code](https://github.com/pingdotgg/t3code) 的轻量级路由器，帮助开发者在长时间编码时更充分地利用 **ChatGPT Plus 和 Google AI Pro** 两份订阅。一个主控会话保留上下文，需要委派时再根据两边的额度选择模型。
+面向 [T3 Code](https://github.com/pingdotgg/t3code) 的轻量级配额路由器，帮助开发者在长时间编码时更充分地利用 **ChatGPT Plus 和 Google AI Pro** 两份订阅。
+
+项目采用 **Orchestrator–Worker（主控与执行者）模式**。主控统一规划任务、决定是否委派并验收结果，路由程序根据可用额度选择模型。临时执行实例按需创建，在独立上下文中完成任务，只返回精简结论，减少 Token 开销。
 
 ## 为什么做这个项目
 
