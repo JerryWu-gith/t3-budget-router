@@ -2,15 +2,19 @@
 
 **English** · [简体中文](README.zh-CN.md) · [MITNC-1.0](LICENSE)
 
-A lightweight, quota-aware router for [T3 Code](https://github.com/pingdotgg/t3code) that helps developers make the most of **ChatGPT Plus and Google AI Pro** during long coding sessions.
+### When ChatGPT Plus isn't enough and ChatGPT Pro is too expensive.
 
-The **Orchestrator–Worker** pattern keeps one main thread in charge of planning and verification. It decides when to delegate, and the router selects a model based on available quota. Temporary workers use isolated contexts and return concise findings to keep token overhead low.
+**Maximize coding efficiency across ChatGPT Plus and Google AI Pro.**
+
+A lightweight, quota-aware routing layer for [T3 Code](https://github.com/pingdotgg/t3code). It uses the **Orchestrator–Worker** pattern to reduce token overhead and keep coding sessions going longer on a limited budget.
 
 ## Motivation
 
-A five-hour allowance can run out halfway through a task while the other subscription sits idle. Switching providers manually means rebuilding context just when the main thread has learned the codebase. Keeping several agents active adds another cost. Agents reread files and exchange summaries even when one thread could finish the work.
+Running out of ChatGPT Plus quota halfway through a refactor can bring work to a halt. For developers with an AI coding budget of **around $40 a month**, adding Google AI Pro to ChatGPT Plus can be a practical alternative to upgrading to ChatGPT Pro.
 
-The goal is to keep coding through the five-hour window with fewer tokens spent on coordination.
+Both subscriptions have limits. One can run out while the other sits idle. Switching manually can mean explaining the same codebase twice, while keeping multiple agents active can waste tokens on repeated reads and coordination.
+
+T3 Code Budget Router aims to keep work moving throughout the five-hour quota window by making better use of both subscriptions.
 
 - **Keep context warm.** Let the main thread reason, plan and edit files it already knows.
 - **Isolate noisy work.** Give a temporary task only the relevant paths and constraints. Bring back file references and findings instead of entire search results or test logs.
