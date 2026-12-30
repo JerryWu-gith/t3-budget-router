@@ -2,70 +2,82 @@
 
 **[English](README.md) | [简体中文](README.zh-CN.md)**
 
-`MIT + NO CLAUDE (MITNC-1.0)` · `Python 3.9+ Zero-Dependency` · `T3 Code (Codex + Antigravity)`
+`MIT + NO CLAUDE (MITNC-1.0)` · `Python 3.9+ Stdlib Only` · `T3 Code`
 
-A lightweight, quota-aware dynamic router and context firewall for developers running **ChatGPT Plus (Codex)** + **Google AI Pro (Antigravity)** side by side in [T3 Code](https://github.com/pingdotgg/t3code).
+A lightweight, model-agnostic quota router and ephemeral context isolation layer for dual-subscription workflows (e.g., **ChatGPT Plus / Codex** + **Google AI Pro / Antigravity**) orchestrated through [T3 Code](https://github.com/pingdotgg/t3code).
 
-No specialist roleplay theater. No bloated always-on MCP schemas. Just one small stdlib script (`budget.py`), a progressive-disclosure skill (`SKILL.md`), and a single JSON config (`models.json`) that turns two ~\$20/mo subscriptions into 4–5 hours of steady coding per 5-hour window while keeping your main thread's KV cache hot.
+The system replaces static, conversational multi-agent teams and always-on MCP schemas with three minimal components (`budget.py`, `SKILL.md`, and `models.json`). All concrete model identifiers are isolated inside `models.json` as a single source of truth so model upgrades require editing a single configuration entry rather than code, rules, or documentation.
 
 ---
 
-## Why This Exists
+## 1. Motivation & Design Constraints
 
-Pairing **ChatGPT Plus** and **Google AI Pro** (~\$40/mo total instead of \$200/mo plans) is one of the highest-leverage setups for solo builders and students—yet most people still burn through their 5-hour Codex window in ~1 hour. The problem usually isn't how much code you write; it's **three hidden quota killers**:
+Running a single entry-tier subscription for sustained coding sessions commonly exhausts rolling 5-hour rate limits long before the window resets. Three structural inefficiencies drive this consumption:
 
-1. **Whole-session `High` reasoning tax**: Running `GPT-6.3 Astra (High)` as your main session means every mechanical tool call (`rg`, directory listing, reading boilerplate, checking test logs—often 150–200 steps per session) burns hidden `High` reasoning tokens when only 1–2 architectural decisions actually needed `High`.
-2. **Mid-turn cross-provider switching (KV cache wipeout & broken streams)**: OpenAI and Google server-side KV caches are physically incompatible. Switching a thread mid-turn interrupts active event streams, and ping-ponging between providers forces expensive cold transcript re-prefills.
-3. **Specialist roleplay theater**: Fixed multi-agent setups where `PM`, `Architect`, and `Reviewer` personas constantly debate each other pollute your main context window and drain both subscription pools at once.
+1. **Uniform High-Effort Reasoning Overhead**: Executing an entire interactive session at maximum reasoning effort applies deep-thinking token overhead to mechanical tool-call steps (repository searches, directory listings, routine edits, log checks) that constitute the majority of turns.
+2. **Mid-Turn Cross-Provider Switching Costs**: Server-side KV caches are incompatible across providers. Reconfiguring a thread while a turn is streaming interrupts active event streams, and frequent provider oscillation forces repeated cold transcript prefills.
+3. **Persistent Multi-Agent Context Pollution**: Fixed multi-persona orchestration loops accumulate inter-agent dialogue inside the primary context window, accelerating token consumption across both quotas without improving signal density.
 
-### Real-World Numbers (Verified on Live Sessions)
+### Design Objectives
 
-| Metric | Observed Result |
+- **Prompt Cache Locality**: Anchor the primary session on a balanced reasoning tier and keep warm-context edits inline.
+- **Reasoning Effort Decoupling**: Isolate high-effort architectural reasoning into single-turn delegated calls rather than elevating the entire session.
+- **Ephemeral Context Isolation**: Offload high-noise exploration and verbose test loops into disposable leaf subagents with strict output caps (`<40` lines).
+- **Zero Idle Schema Footprint**: Run quota routing as an on-demand standard-library CLI script rather than registering a persistent MCP server.
+- **Single-Source Role Abstraction**: Reference logical roles everywhere in code, skills, rules, and architecture docs; bind concrete models solely in `models.json`.
+
+### Observed Baseline
+
+Measured on a 52-minute multi-repository engineering session inside T3 Code:
+
+| Metric | Observed Value |
 | :--- | :--- |
-| **Main-thread KV cache hit rate** | **`96.9%`** (`2,051,429` cached / `2,116,311` input tokens over a 52-min multi-repo session) |
-| **Dual-provider quota lookup latency** | **`~0.28s`** cold via single-call `t3 usage limits` (automatic fallback to `agy usage --json` only when stale `>15m`) |
-| **Noisy scout containment** | Two `Gemini Helium (Medium)` leaves ran **26+ file reads & greps**, returning only **20 & 26 lines** of `file:line` pointers |
-| **Idle schema overhead** | **`0` MCP tool tokens** (plain Python script, invoked on demand before heavy tasks only) |
+| **Main-thread prompt cache hit rate** | **`96.9%`** (`2,051,429` cached / `2,116,311` total input tokens) |
+| **Dual-provider quota lookup latency** | **`~0.28s`** cold via single-call `t3 usage limits` (automatic fallback to `agy usage --json` when stale `>15m`) |
+| **Context isolation compression** | Two ephemeral scout tasks executed **26+ searches/reads** and returned **20 and 26 lines** of `file:line` pointers |
+| **Persistent MCP tool schema overhead** | **`0` tokens** |
 
 ---
 
-## Architecture
+## 2. Architecture
 
-Instead of locking your main thread to one model forever or switching wildly mid-turn, `budget-router` keeps **Codex `GPT-6.3 Astra (Medium)`** as your warm-cache main driver, dispatches disposable subagents via T3 Code's native `delegate_task`, and delegates main-model failover/failback to a **post-turn detached switcher** that waits until your turn settles before calling `t3 thread configure`.
+`budget-router` treats providers and models strictly through logical roles (`Primary Main`, `Fallback Main`, `Fast Scout Worker`, `Deep-Reasoning Worker`, `Isolated Implementation Worker`). Cross-provider main-model transitions are executed exclusively by a detached post-turn switcher after the active turn reaches a settled state (`idle` / `completed`).
 
 ```mermaid
 flowchart TD
-    U["User Prompt"] --> T3["T3 Code ($T3CODE_THREAD_ID)"]
-    T3 --> M1["Primary Main: GPT-6.3 Astra (Medium)"]
-    T3 -.->|"Post-Turn Detached Switcher (Red / Reset)"| M2["Fallback Main: Gemini Neon (Medium)"]
+    U["User Request"] --> T3["T3 Code ($T3CODE_THREAD_ID)"]
+    T3 --> M1["Primary Main (balanced tier)"]
+    T3 -.->|"Post-Turn Detached Switcher"| M2["Fallback Main (balanced tier)"]
     M1 <-->|"Only when turn is idle/completed"| M2
 
-    M1 -->|"Small edit (<30 lines) / warm context"| T0["T0: Inline (Zero Cold-Start Tax)"]
+    M1 -->|"Small edit (<30 lines) / warm cache"| T0["T0: Inline Execution"]
     M1 -->|"Heavy / unfamiliar / noisy task"| B["budget.py (~0.28s stdlib)"]
     M2 -->|"Heavy / unfamiliar / noisy task"| B
 
-    B --> L1["t3 usage limits (Codex + Antigravity 5h & Weekly)"]
-    B --> L2["Fallback: agy usage --json (if stale > 15m)"]
-    B --> L3["t3 thread show (provider, msg count, is_subagent)"]
+    B --> L1["t3 usage limits (primary + secondary)"]
+    B --> L2["Fallback: agy usage --json (stale >15m)"]
+    B --> L3["t3 thread show (provider, length, is_subagent)"]
 
-    B --> T1a["T1a: Context Firewall (Gemini Helium Medium)<br/>Repo search / test loops -> returns <40 lines"]
-    B --> T1b["T1b: Surgical Deep Reasoning<br/>Green: 6.3 Astra (High) | Yellow/Red: Carbon (High)"]
-    B --> T2["T2: Isolated Module Worker<br/>Green: 6.3 Astra (Medium) | Yellow/Red: Neon (Medium)"]
+    B --> T1a["T1a: Fast Scout Worker (output cap <40 lines)"]
+    B --> T1b["T1b: Deep-Reasoning Worker (single-turn high effort)"]
+    B --> T2["T2: Isolated Implementation Worker (optional worktree)"]
 ```
 
-### 4-State Dynamic Topology
+### Dynamic Execution Topologies
 
-| State | When Triggered | Target Model | Why It Saves Quota |
+| Topology | Trigger Condition | Assigned Logical Role | Efficiency Mechanism |
 | :--- | :--- | :--- | :--- |
-| **`T0` Inline** | Q&A, `<30`-line edits on warm-cache files | Current Main (`6.3 Astra Medium`) | Zero script call, zero cold-start tax, ~97% KV cache reuse |
-| **`T1a` Context Firewall** | Repo-wide search, reading `>4` unfamiliar files, verbose test/build-fix loops | `Gemini Helium (Medium)` | Absorbs 30k+ noise tokens in a disposable leaf; returns `<40` lines + `file:line` pointers |
-| **`T1b` Deep Oracle** | Hard architecture design, concurrency trade-offs, subtle multi-layer bugs | Green: `GPT-6.3 Astra (High)`<br/>Yellow/Red: `Gemini Carbon (High)` | Decouples `High` reasoning from 150+ mechanical tool steps into one bounded call |
-| **`T2` Isolated Worker** | Self-contained submodule or parallel task (optional `isolation: "worktree"`) | Green: `GPT-6.3 Astra (Medium)`<br/>Yellow/Red: `Gemini Neon (Medium)` | Shifts implementation load to Google AI Pro whenever Codex heats up |
-| **`T3` Main Switch / Failback** | Codex hits Red zone, or Codex resets back to Green (`>=65%`) | Short session: auto-switch post-turn<br/>Long session: 3-way bracketed advice | Zero mid-stream crashes; avoids leaving you stuck on a fallback model after reset |
+| **`T0` Inline** | Direct Q&A, `<30`-line edits on files already in context | Active Main Thread | Skips `budget.py` and delegation; maximizes KV cache reuse |
+| **`T1a` Context Isolation** | Repo-wide search, reading `>4` unfamiliar files, verbose test/build loops | `scout_or_dirty_loop` | Absorbs raw search and log volume outside Main; enforces `<40`-line `file:line` report |
+| **`T1b` Deep Reasoning** | Architecture trade-offs, concurrency design, multi-layer root-cause analysis | `deep_architecture` | Executes one bounded high-effort call instead of running the full tool loop at high effort |
+| **`T2` Isolated Worker** | Self-contained module or parallel slice (optional `isolation: "worktree"`) | `isolated_implementation` | Shifts bounded implementation work to the lower-pressure quota pool |
+| **`T3` Main Reconfiguration** | Primary pool in Red zone, or reset recovery to Green (`>=65%`) | `fallback_main` / `primary_main` | Post-turn detached reconfiguration for short threads; phase-aware advice for long threads |
 
-### 5-Hour Rate Valve vs. 7-Day Weekly Tank
+---
 
-A 5-hour quota window is a short-term rate limiter sitting on top of a finite 7-day **weekly limit**—every token spent in a 5-hour window counts toward your weekly tank as well. `budget-router` tracks both windows together via combined burn-rate pressure:
+## 3. Dual-Window Burn-Rate Control
+
+Each subscription enforces both a short-term **5-hour rate window** and a **7-day weekly quota envelope**. `budget.py` evaluates both jointly so short-term offloading does not prematurely exhaust the weekly pool:
 
 ```text
 pressure_5h     = used_5h_fraction / max(0.10, elapsed_5h_fraction)
@@ -73,79 +85,106 @@ pressure_weekly = used_weekly_fraction / max(0.10, elapsed_weekly_fraction)
 effective_p     = max(pressure_5h, 0.95 * pressure_weekly)   # when weekly used >= 30%
 ```
 
-- **Green**: Codex `6.3 Astra (Medium)` main + single-turn `6.3 Astra (High)` oracle + `Gemini Helium (Medium)` scouts.
-- **Yellow**: Main **stays** on `6.3 Astra (Medium)` to preserve KV cache, while `T1b`/`T2` offload to Antigravity—**only if** Antigravity is Green or its combined 5h/weekly pressure is `<=` Codex's (preventing weekly tank burnouts).
-- **Red**: If Codex drops to `<=12%` with `>25m` until reset (or `<=5%` anytime), a detached background process waits for the active turn to settle (`idle`/`completed`) and switches threads `<=36` messages to `Gemini Neon (Medium)`.
-- **Reset Auto-Failback**: Once Codex crosses `resetsAt` (stale pre-reset cache readings are automatically treated as `100%` fresh!), short fallback threads (`<=24` msgs) auto-switch back to `6.3 Astra (Medium)` post-turn. Long fallback threads (`>24` msgs) receive **one contextual bracketed recommendation** tailored to the task phase:
-  - *Wrapping up / minor polish*: stay on the current warm model and finish cleanly.
-  - *Starting a new module*: emit a 10-line handoff summary and open a fresh `6.3 Astra (Medium)` thread.
-  - *History-entangled hard bug*: switch directly to `6.3 Astra (Medium)` in the top picker (`<1%` text prefill cost).
+### Zone State Machine
+
+- **Green**: Primary Main handles inline work; `T1b` routes to the primary high-effort role; `T1a` routes to the fast scout role.
+- **Yellow**: Main remains on the primary provider to preserve prompt cache locality. `T1b` and `T2` offload to the secondary provider only when the secondary pool is Green or exhibits lower/equal combined `effective_p`.
+- **Red**: When primary 5h remaining drops to `<=12%` with `>25m` until reset (or `<=5%` at any time), a detached background process (`start_new_session=True`) polls `t3 thread show --messages 0 --json` until the turn settles, then calls `t3 thread configure` for threads with `<=36` sampled messages. Longer threads receive a handoff recommendation instead of forcing a large cold prefill.
+- **Reset Recovery (Failback)**: Cached pre-reset snapshots with `now >= resetsAt` are automatically normalized to `100%` available. When a fallback session detects that the primary pool has returned to Green (`>=65%` remaining):
+  - Threads with `<=24` sampled messages are automatically switched back to `primary_main` after the turn settles.
+  - Threads with `>24` sampled messages receive a single phase-specific bracketed recommendation (stay for final wrap-up, generate a 10-line summary for a new thread, or switch in place for history-coupled debugging).
 
 ---
 
-## Quick Start
+## 4. Deployment
 
 ### Prerequisites
 
-- macOS or Linux with **Python 3.9+** (zero third-party packages required)
-- [T3 Code](https://github.com/pingdotgg/t3code) with `t3` CLI on `PATH`
-- **Codex** (ChatGPT Plus) and **Antigravity** (`agy` CLI v1.6+, Google AI Pro) configured in T3 Code
+- macOS or Linux with **Python 3.9+** (standard library only)
+- [T3 Code](https://github.com/pingdotgg/t3code) with `t3` available on `PATH`
+- **Codex** and **Antigravity** (`agy` CLI v1.6+) configured inside T3 Code
 
-### 1-Command Full Install (Recommended)
+### Full Installation (Idempotent)
 
 ```bash
 git clone https://github.com/JerryWu-gith/t3-budget-router.git ~/.agents/skills/budget-router
 ~/.agents/skills/budget-router/install.sh --all
 ```
 
-What `--all` does (safely & idempotently):
-1. Symlinks the skill into `~/.codex/skills/budget-router` and `~/.gemini/config/skills/budget-router`.
-2. Inserts a fenced `<!-- BEGIN T3-BUDGET-ROUTER --> ... <!-- END T3-BUDGET-ROUTER -->` rule block into `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md` (and `~/.gemini/config/rules/t3-budget-router.md`) **without overwriting your existing rules**, and links them into existing T3 Antigravity profiles.
-3. Merges `defaultModelSelection` (`gpt-6.3-astra` `medium`), `fallbackModelSelection` (`gemini-4-neon-medium`), favorites, and `usageAccess: "allowed"` into `~/.t3/userdata/settings.json` *(creates a one-time `.pre-budget-router.bak` backup)*.
-4. Changes top-level `model_reasoning_effort` from `"high"` to `"medium"` in `~/.codex/config.toml` *(creates a one-time `.pre-budget-router.bak` backup)*.
+`install.sh --all` performs the following non-destructive steps:
+1. Symlinks the skill directory to `~/.codex/skills/budget-router` and `~/.gemini/config/skills/budget-router`.
+2. Upserts a fenced rule block (`<!-- BEGIN T3-BUDGET-ROUTER --> ... <!-- END T3-BUDGET-ROUTER -->`) into `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md` without modifying existing rules, writes `~/.gemini/config/rules/t3-budget-router.md`, and symlinks rules into existing T3 Antigravity profiles.
+3. Reads `models.json` and merges `defaultModelSelection`, `fallbackModelSelection`, role favorites, and `usageAccess: "allowed"` into `~/.t3/userdata/settings.json` *(creates a one-time `.pre-budget-router.bak` backup)*.
+4. Updates top-level `model_reasoning_effort` from `"high"` to `"medium"` in `~/.codex/config.toml` *(creates a one-time `.pre-budget-router.bak` backup)*.
 
-### Granular Flags & Clean Uninstall
+### Selective Install & Uninstall
 
 ```bash
-# Skills + fenced global rules only (leave T3 and Codex configs untouched)
+# Install skill symlinks and fenced global rules only
 ~/.agents/skills/budget-router/install.sh
 
-# Opt-in config helpers
+# Optional config helpers
 ~/.agents/skills/budget-router/install.sh --with-t3-settings
 ~/.agents/skills/budget-router/install.sh --with-codex-medium
 
-# Clean uninstall (preserves your other AGENTS.md / GEMINI.md rules and settings)
+# Clean uninstall (retains unrelated AGENTS.md / GEMINI.md rules and T3 settings)
 ~/.agents/skills/budget-router/install.sh --uninstall
 ```
 
-### Verify Your Setup
+### Verification
 
 ```bash
 python3 ~/.agents/skills/budget-router/budget.py
 ```
 
-You should see JSON output in `~0.2–0.3s` containing `codex_zone`, `antigravity_zone`, `recommended_targets`, and `main_switch`. Pass `--refresh` to bypass T3's snapshot cache and force a live `agy usage --json` read.
+Expected output is a JSON document (typically returned in `0.2–0.3s`) containing `codex_zone`, `antigravity_zone`, `recommended_targets`, and `main_switch`. Pass `--refresh` to bypass T3's cached snapshot and query `agy usage --json` directly.
 
 ---
 
-## Customization & Safety Guards
+## 5. Configuration & Model Lifecycle
 
-- **Models & Thresholds**: Edit [`models.json`](models.json) to swap preferred models (e.g., use `gemini-4-carbon-medium` as fallback main, or adjust `yellow_used_pct`, `weekly_yellow_used_pct`, `auto_failback_max_messages`). Changes apply immediately with no restart.
-- **T3-Only Scope Guard**: The global rule checks `T3CODE_THREAD_ID`—standalone `codex` or `agy` CLI/App sessions outside T3 Code are completely unaffected.
-- **No Recursive Subagents**: `budget.py` inspects `is_subagent` and `SKILL.md` explicitly instructs delegated child tasks never to invoke `budget.py`, switch threads, or spawn nested children.
-- **Zero-Secret Footprint**: Runtime caches and switch audit logs live in `.state/` (git-ignored).
+### Single-Source Model Upgrades
 
-## Repository Layout
+`models.json` is the **sole file** that binds concrete provider/model identifiers to logical roles. `budget.py`, `SKILL.md`, the global rules, and `install.sh` contain no hardcoded model versions.
+
+When a newer model generation is released:
+1. Update the corresponding role entry (`provider`, `model`, `options`, `label`) in [`models.json`](models.json).
+2. If `primary_main` or `fallback_main` changed, re-run `~/.agents/skills/budget-router/install.sh --with-t3-settings` to synchronize T3 Code defaults and favorites.
+
+No edits to `budget.py`, `SKILL.md`, global rule files, or architecture documentation are required.
+
+### Default Role Profile (`models.json`)
+
+The reference configuration ships with the following baseline mapping (subject to change as newer models release):
+
+| Logical Role Key | Purpose | Baseline Provider / Model | Options |
+| :--- | :--- | :--- | :--- |
+| `primary_main` | Default balanced main driver | `codex` / `gpt-6.3-astra` | `reasoningEffort: "medium"` |
+| `fallback_main` | Fallback main & `T2` offload worker | `antigravity` / `gemini-4-neon-medium` | — |
+| `deep_reasoning_primary` | `T1b` single-turn oracle (primary pool) | `codex` / `gpt-6.3-astra` | `reasoningEffort: "high"` |
+| `deep_reasoning_offload` | `T1b` single-turn oracle (secondary pool) | `antigravity` / `gemini-4-carbon-high` | — |
+| `fast_scout_offload` | `T1a` ephemeral scout & test-loop worker | `antigravity` / `gemini-helium-medium` | — |
+| `fast_scout_codex` | `T1a` fallback when secondary pool is Red | `codex` / `gpt-6-luna` | — |
+
+Key scheduling thresholds under `policy` in [`models.json`](models.json): `yellow_pressure_threshold` (`1.15`), `yellow_used_pct` (`55.0`), `weekly_yellow_used_pct` (`30.0`), `weekly_pressure_weight` (`0.95`), `red_remaining_pct` (`12.0`), `t3_agy_max_stale_secs` (`900.0`), `auto_failback_max_messages` (`24`), and `auto_failover_max_messages` (`36`).
+
+---
+
+## 6. Safety Guards & Layout
+
+- **T3-Only Scope Guard**: Activation rules check `T3CODE_THREAD_ID`, leaving standalone `codex` and `agy` sessions outside T3 Code untouched.
+- **Recursion Guard**: `budget.py` detects `is_subagent` and `SKILL.md` forbids delegated child tasks from running the router or spawning nested subagents.
+- **State Isolation**: Cached snapshots, switch locks, and audit logs (`switch-history.jsonl`) are written exclusively under `.state/` (git-ignored).
 
 ```text
 t3-budget-router/
-├── SKILL.md                           # Progressive-disclosure delegation runbook
-├── budget.py                          # Single-call quota reader + pressure router + post-turn switcher
-├── models.json                        # Role-to-model mapping and zone thresholds
-├── install.sh                         # Non-destructive cross-platform installer / uninstaller
+├── budget.py                          # Single-call quota reader, pressure router, post-turn switcher
+├── models.json                        # Single source of truth for role bindings and policy thresholds
+├── SKILL.md                           # Model-agnostic dynamic routing runbook
+├── install.sh                         # Non-destructive installer / uninstaller (reads models.json)
 ├── templates/
-│   ├── t3-global-rule.md              # T3CODE_THREAD_ID-scoped global activation rule
-│   └── t3-settings.example.json       # Reference T3 Code settings.json snippet
+│   ├── t3-global-rule.md              # T3CODE_THREAD_ID-scoped activation rule template
+│   └── t3-settings.example.json       # Provider usageAccess reference snippet
 ├── README.md                          # English documentation
 ├── README.zh-CN.md                    # 中文文档
 └── LICENSE                            # MIT + NO CLAUDE License (MITNC-1.0)

@@ -149,8 +149,18 @@ def symlink_force(target: pathlib.Path, link_path: pathlib.Path) -> None:
     link_path.symlink_to(target)
 
 
+def role_to_model_selection(role_cfg: dict) -> dict:
+    sel = {"instanceId": role_cfg["provider"], "model": role_cfg["model"]}
+    opts = role_cfg.get("options") or {}
+    if opts:
+        sel["options"] = [{"id": k, "value": v} for k, v in opts.items()]
+    return sel
+
+
 def merge_t3_settings() -> None:
     tpl = json.loads(settings_tpl.read_text(encoding="utf-8"))
+    roles = json.loads((skill_dir / "models.json").read_text(encoding="utf-8"))["roles"]
+
     t3_settings_path.parent.mkdir(parents=True, exist_ok=True)
     data = {}
     if t3_settings_path.exists():
@@ -162,15 +172,20 @@ def merge_t3_settings() -> None:
         if raw:
             data = json.loads(raw)
 
-    data["defaultModelSelection"] = tpl["defaultModelSelection"]
-    data["fallbackModelSelection"] = tpl["fallbackModelSelection"]
+    data["defaultModelSelection"] = role_to_model_selection(roles["primary_main"])
+    data["fallbackModelSelection"] = role_to_model_selection(roles["fallback_main"])
 
+    seed_favs = [
+        {"provider": roles[k]["provider"], "model": roles[k]["model"]}
+        for k in ("primary_main", "fallback_main", "deep_reasoning_offload", "fast_scout_offload")
+        if k in roles
+    ]
     existing_favs = data.get("favorites")
     if not isinstance(existing_favs, list):
         existing_favs = []
     seen = {(f.get("provider"), f.get("model")) for f in existing_favs if isinstance(f, dict)}
-    for fav in tpl.get("favorites", []):
-        key = (fav.get("provider"), fav.get("model"))
+    for fav in seed_favs:
+        key = (fav["provider"], fav["model"])
         if key not in seen:
             existing_favs.append(fav)
             seen.add(key)

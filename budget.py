@@ -528,8 +528,8 @@ def main() -> int:
                     "action": "auto_failover_scheduled",
                     "target": roles["fallback_main"],
                     "append_notice": (
-                        f"（额度护航：Codex 5h 仅剩 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
-                        f"本轮结束后程序会自动将当前会话切至 {roles['fallback_main']['label']}，重置后自动回迁）"
+                        f"（配额自动切换：主池 5h 余量 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
+                        f"本轮结束后将自动切换至 {roles['fallback_main']['label']}，配额恢复后自动回迁）"
                     ),
                 }
             else:
@@ -538,8 +538,8 @@ def main() -> int:
                     "target": roles["fallback_main"],
                     "message_count_at_least": msg_cnt,
                     "append_notice": (
-                        f"（额度预警：Codex 5h 仅剩 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
-                        f"当前会话历史较厚，建议让我生成 10 行状态摘要后新开 {roles['fallback_main']['label']} 会话接力）"
+                        f"（配额预警：主池 5h 余量 {c_rem}%，距重置约 {int(c_mins)} 分钟；"
+                        f"当前会话上下文较长，建议生成 10 行状态摘要后新建 {roles['fallback_main']['label']} 会话继续）"
                     ),
                 }
         elif (
@@ -555,11 +555,12 @@ def main() -> int:
                     "action": "auto_failback_scheduled",
                     "target": roles["primary_main"],
                     "append_notice": (
-                        f"（满血回迁：Codex 5h 额度充足（剩余 {c_rem}%），当前会话较短，"
-                        f"本轮结束后程序会自动切回主力 {roles['primary_main']['label']}）"
+                        f"（配额恢复回迁：主池 5h 配额已恢复（剩余 {c_rem}%），"
+                        f"本轮结束后将自动切回 {roles['primary_main']['label']}）"
                     ),
                 }
             else:
+                primary_label = roles["primary_main"]["label"]
                 main_switch = {
                     "action": "advise_failback_long_session",
                     "target": roles["primary_main"],
@@ -567,9 +568,9 @@ def main() -> int:
                     "codex_remaining_pct": c_rem,
                     "contextual_advice_guide": (
                         "Append ONE bracketed recommendation at the end of your reply based on task phase: "
-                        "(A) Wrapping up / minor polish -> advise staying on current model to finish cleanly without cold-prefill; "
-                        "(B) Starting a new module or heavy architecture phase -> advise generating a 10-line handoff summary and opening a fresh GPT-6.3 Astra (Medium) thread; "
-                        "(C) Deeply entangled bug requiring BOTH current long context AND strongest reasoning -> advise clicking GPT-6.3 Astra (Medium) in the top picker now (<1% prefill cost)."
+                        "(A) Final verification / minor edits -> advise remaining on the current model to finish without cold-prefill overhead; "
+                        f"(B) Starting a new module or major design phase -> advise generating a 10-line state summary and opening a fresh {primary_label} thread; "
+                        f"(C) Complex issue tightly coupled to current long history -> advise switching to {primary_label} in the top model selector (<1% text prefill cost)."
                     ),
                 }
 
