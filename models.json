@@ -1,0 +1,65 @@
+{
+  "roles": {
+    "primary_main": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "options": {
+        "reasoningEffort": "medium"
+      },
+      "label": "GPT-6.3 Astra (Medium)"
+    },
+    "fallback_main": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-medium",
+      "options": {},
+      "label": "Gemini Neon (Medium)"
+    },
+    "deep_reasoning_primary": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "options": {
+        "reasoningEffort": "high"
+      },
+      "label": "GPT-6.3 Astra (High)"
+    },
+    "deep_reasoning_offload": {
+      "provider": "antigravity",
+      "model": "gemini-4-carbon-high",
+      "options": {},
+      "label": "Gemini Carbon (High)"
+    },
+    "deep_reasoning_offload_alt": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-high",
+      "options": {},
+      "label": "Gemini Neon (High)"
+    },
+    "fast_scout_offload": {
+      "provider": "antigravity",
+      "model": "gemini-helium-medium",
+      "options": {},
+      "label": "Gemini Helium (Medium)"
+    },
+    "fast_scout_codex": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "options": {},
+      "label": "GPT-6 Luna"
+    }
+  },
+  "policy": {
+    "yellow_pressure_threshold": 1.15,
+    "yellow_used_pct": 55.0,
+    "red_remaining_pct": 12.0,
+    "red_min_mins_to_reset": 25.0,
+    "critical_remaining_pct": 5.0,
+    "weekly_critical_remaining_pct": 8.0,
+    "weekly_yellow_used_pct": 30.0,
+    "weekly_pressure_weight": 0.95,
+    "t3_agy_max_stale_secs": 900.0,
+    "auto_switch_enabled": true,
+    "auto_failback_min_codex_remaining_pct": 65.0,
+    "auto_failback_max_messages": 24,
+    "auto_failover_max_messages": 36
+  }
+}
