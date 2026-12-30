@@ -2,18 +2,50 @@
 
 **English** · [简体中文](README.zh-CN.md) · [MITNC-1.0](LICENSE)
 
-Route work across subscriptions in [T3 Code](https://github.com/pingdotgg/t3code). One main thread keeps the conversation context. Temporary tasks can search a repository or run a noisy test loop and return just the evidence, keeping repeated reads and raw logs out of the main thread.
+A lightweight router for [T3 Code](https://github.com/pingdotgg/t3code) that helps developers stretch **ChatGPT Plus and Google AI Pro** across long coding sessions. It keeps one main thread, delegates work on demand and checks both subscription limits before choosing a model.
 
-<p align="center">
-  <img src="docs/architecture.svg" width="46%" alt="System architecture with one main thread, two subscriptions and an optional API fallback">
-  <img src="docs/decision.svg" width="46%" alt="Execution decision between inline work, one temporary task and parallel tasks">
-</p>
+## Motivation
 
-## Execution and handoff
+A five-hour allowance can run out halfway through a task while the other subscription sits idle. Switching providers manually means rebuilding context just when the main thread has learned the codebase. Keeping several agents active adds another cost. Agents reread files and exchange summaries even when one thread could finish the work.
 
-- **Inline by default.** The main thread handles reasoning, architecture and verification. Reuse context that is already available.
-- **Delegate on demand.** Isolate work when it saves context or time. Run independent tasks in parallel, usually up to two and up to three with ample quota. Discard temporary context after use.
-- **Switch between turns.** The script rechecks quota and thread state before switching from Astra Medium to Neon High when Codex is red and Gemini is available. It normally switches back when Codex is green with at least 65% remaining. Long threads receive handoff advice.
+The goal is to keep coding through the five-hour window with fewer tokens spent on coordination.
+
+- **Keep context warm.** Let the main thread reason, plan and edit files it already knows.
+- **Isolate noisy work.** Give a temporary task only the relevant paths and constraints. Bring back file references and findings instead of entire search results or test logs.
+- **Use subscriptions first.** Choose a lightweight model from either subscription before considering a paid API. The router runs on demand with no always-on service.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U([User request]) --> M["One main thread<br/>Astra Medium ⇄ Neon High"]
+    M -->|Warm context| I[Inline work]
+    M -->|Route on demand| B["budget.py<br/>5h + weekly quotas"]
+    M -.->|Between turns| S[Handoff check]
+    B -->|Subscription| E["Temporary tasks<br/>Helium or Luna"]
+    B -.->|Optional fallback| K["Kimi Flash<br/>Approved excerpts"]
+```
+
+Astra Medium is the default. When Codex turns red and Gemini is available, the router schedules a handoff to Neon High. It waits for the turn to settle and rechecks the thread and quotas. It normally returns to Astra when Codex is green with at least 65% left. If Gemini turns red, it can return sooner. Long threads get handoff advice to avoid an expensive context reload.
+
+## Execution and routing
+
+**Inline** is the default. Compare the cost of briefing a new task, rereading files and checking the result with doing the work directly. Use **one temporary task** when isolation pays off. Run **parallel tasks** only when the work is independent and faster that way. The usual limit is two, rising to three when both pools are green with no reserve or forecast warning.
+
+Once the main thread decides to delegate, the router selects a target. This decision leaves the main model in place.
+
+```mermaid
+flowchart TD
+    T([Task to delegate]) --> Q{Usable pools?}
+    Q -->|One| O["Codex · Luna<br/>Gemini · Helium"]
+    Q -->|Both| Z{Quota zones?}
+    Q -->|None| N["Try local work<br/>Optional Kimi fallback"]
+    Z -->|Both green| G["Prefer Helium<br/>Luna if reserve applies"]
+    Z -->|Green and yellow| Y["Use the green pool"]
+    Z -->|Both yellow| P["Lower pressure wins<br/>Helium on ties"]
+```
+
+Red, unknown and explicitly excluded providers are skipped. With both pools green, Luna takes over temporary work if Gemini has at most 25% of its five-hour allowance or 20% of its weekly allowance left. The optional Kimi API is disabled by default.
 
 ## How quota zones work
 
@@ -27,15 +59,17 @@ Effective pressure when weekly usage ≥ 30%  = max(five-hour pressure, 0.95 × 
 
 The first matching row wins. A subscription without reliable quota data is marked unknown and skipped.
 
-| Zone | Default conditions | Temporary task selection |
-|---|---|---|
-| 🔴 Red | Five-hour remaining ≤ 5%, or ≤ 12% with more than 25 minutes to reset, or weekly remaining ≤ 8% | Skip this subscription |
-| 🟡 Yellow | Effective pressure ≥ 1.15 or five-hour usage ≥ 55% | Prefer a green pool. If both are yellow, choose the lower pressure. Helium wins ties |
-| 🟢 Green | No earlier condition matched | If both are green, prefer Helium. Use Luna when Gemini has ≤ 25% left in the short window or ≤ 20% left this week |
+| Zone | Default conditions |
+|---|---|
+| 🔴 Red | Five-hour remaining ≤ 5%, or ≤ 12% with more than 25 minutes to reset, or weekly remaining ≤ 8% |
+| 🟡 Yellow | Effective pressure ≥ 1.15 or five-hour usage ≥ 55% |
+| 🟢 Green | No earlier condition matched |
 
 For example, using 30% of a five-hour allowance in the first hour gives `30% / 20% = 1.5`. This triggers yellow even with 70% remaining. If Gemini is yellow and Codex is green, Luna handles temporary work while the main model stays in place.
 
-When neither subscription is usable, try local work first. The optional Kimi API can analyze approved excerpts and is disabled by default.
+## What isolation saves
+
+In one [recorded development session](https://github.com/JerryWu-gith/t3-budget-router/blob/62d6152/README.md), two temporary tasks performed at least 26 searches and reads. The main thread received reports of 20 and 26 lines. Cached input accounted for 96.9% of the main thread’s input tokens. This single sample measures context reuse, not the number of hours a subscription will last.
 
 ## Quick start
 
