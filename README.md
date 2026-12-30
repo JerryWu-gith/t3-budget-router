@@ -45,22 +45,17 @@ Measured on a 52-minute multi-repository engineering session inside T3 Code:
 
 ```mermaid
 flowchart TD
-    U["User Request"] --> T3["T3 Code ($T3CODE_THREAD_ID)"]
-    T3 --> M1["Primary Main (balanced tier)"]
-    T3 -.->|"Post-Turn Detached Switcher"| M2["Fallback Main (balanced tier)"]
-    M1 <-->|"Only when turn is idle/completed"| M2
+    U["User Request"] --> M["Primary Main · balanced tier<br/>Codex"]
+    Q["Codex + Antigravity<br/>5h + weekly quota"] --> B["budget.py"]
+    M -->|"Small edits / warm context"| I["Inline execution"]
+    M -->|"Heavy work"| B
 
-    M1 -->|"Small edit (<30 lines) / warm cache"| T0["T0: Inline Execution"]
-    M1 -->|"Heavy / unfamiliar / noisy task"| B["budget.py (~0.28s stdlib)"]
-    M2 -->|"Heavy / unfamiliar / noisy task"| B
+    B -->|"Search / tests"| S["Lightweight tier<br/>Gemini; Antigravity red → Codex"]
+    B -->|"Single-turn deep reasoning"| D["High tier · strongest<br/>Codex / Gemini, by quota"]
+    B -->|"Isolated module"| W["Balanced tier<br/>Codex / Gemini, by quota"]
 
-    B --> L1["t3 usage limits (primary + secondary)"]
-    B --> L2["Fallback: agy usage --json (stale >15m)"]
-    B --> L3["t3 thread show (provider, length, is_subagent)"]
-
-    B --> T1a["T1a: Fast Scout Worker (output cap <40 lines)"]
-    B --> T1b["T1b: Deep-Reasoning Worker (single-turn high effort)"]
-    B --> T2["T2: Isolated Implementation Worker (optional worktree)"]
+    M -. "Codex red zone: after turn ends" .-> F["Fallback Main · balanced tier<br/>Gemini"]
+    F -. "Codex recovers ≥65%: switch back after turn ends" .-> M
 ```
 
 ### Dynamic Execution Topologies

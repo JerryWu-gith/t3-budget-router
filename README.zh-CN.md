@@ -45,22 +45,17 @@
 
 ```mermaid
 flowchart TD
-    U["用户请求"] --> T3["T3 Code ($T3CODE_THREAD_ID)"]
-    T3 --> M1["主力主控 (均衡档位)"]
-    T3 -.->|"回合后置脱离切换器"| M2["备用主控 (均衡档位)"]
-    M1 <-->|"仅在回合 idle/completed 后执行"| M2
+    U["用户请求"] --> M["主力主控 · 均衡档<br/>Codex"]
+    Q["Codex + Antigravity<br/>5h + 周余量"] --> B["budget.py"]
+    M -->|"小改动 / 热上下文"| I["主线程直接完成"]
+    M -->|"重活"| B
 
-    M1 -->|"小改动 (<30 行) / 热上下文"| T0["T0: 主线程内联执行"]
-    M1 -->|"高复杂度 / 陌生仓库 / 高噪音循环"| B["budget.py (~0.28s 标准库)"]
-    M2 -->|"高复杂度 / 陌生仓库 / 高噪音循环"| B
+    B -->|"检索 / 测试"| S["轻量档<br/>Gemini，Antigravity 红区 → Codex"]
+    B -->|"单次深度推理"| D["High 档 · 最强<br/>Codex / Gemini，按余量选"]
+    B -->|"独立模块"| W["均衡档<br/>Codex / Gemini，按余量选"]
 
-    B --> L1["t3 usage limits (双池同步读取)"]
-    B --> L2["回退: agy usage --json (快照超 15 分钟)"]
-    B --> L3["t3 thread show (当前供应商 / 消息数 / is_subagent)"]
-
-    B --> T1a["T1a: 快速探针节点 (返回上限 <40 行)"]
-    B --> T1b["T1b: 高阶推理节点 (单轮高强度)"]
-    B --> T2["T2: 隔离实现节点 (可选 git worktree)"]
+    M -. "Codex 红区：回合结束后" .-> F["备用主控 · 均衡档<br/>Gemini"]
+    F -. "Codex 恢复 ≥65%：回合结束后切回" .-> M
 ```
 
 ### 动态执行拓扑
