@@ -1,33 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="236" viewBox="0 0 880 236" role="img">
-  <title>Task routing across Codex and Gemini</title>
-  <defs>
-    <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#70869e"/></marker>
-  </defs>
-  <rect width="880" height="236" rx="14" fill="#f7f9fc"/>
-  <g fill="none" stroke="#70869e" stroke-width="1.6" marker-end="url(#arrow)">
-    <path d="M180 118H192Q202 118 202 108V55Q202 45 212 45H305"/>
-    <path d="M180 118H192Q202 118 202 128V159Q202 169 212 169H305"/>
-    <path d="M455 169H495"/>
-    <path d="M645 169H659Q669 169 669 159V55Q669 45 679 45H705"/>
-    <path d="M669 118H705"/>
-    <path d="M659 169Q669 169 669 179V181Q669 191 679 191H705"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="524" viewBox="0 0 880 524" role="img">
+  <title>T3 Code model switching and task routing</title>
+  <rect width="880" height="524" rx="12" fill="#191919"/>
+  <g fill="none" stroke="#c1c1c1" stroke-width="1.6">
+    <path d="M240 43V63M240 90V110M240 166V196M400 303V311M400 338V379"/>
+    <path d="M115 214V196H400V214M150 379V363H650V379"/>
+    <path d="M384 137H348M602 137H645"/>
   </g>
-  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="500">
-    <text x="253" y="34" fill="#43546b" font-size="15">Simple</text>
-    <text x="253" y="158" fill="#43546b" font-size="15">Complex</text>
-    <rect x="20" y="94" width="160" height="48" rx="24" fill="#1e3a5f" stroke="#1e3a5f"/>
-    <text x="100" y="124" fill="#fff">Codex ⇄ Gemini</text>
-    <rect x="310" y="21" width="145" height="48" rx="9" fill="#e5f6f1" stroke="#87c9bb"/>
-    <text x="382.5" y="51" fill="#125c53">Handle inline</text>
-    <rect x="310" y="145" width="145" height="48" rx="9" fill="#e8f1ff" stroke="#9bb9df"/>
-    <text x="382.5" y="175" fill="#1e4678">Check quotas</text>
-    <rect x="500" y="145" width="145" height="48" rx="9" fill="#e8f1ff" stroke="#9bb9df"/>
-    <text x="572.5" y="175" fill="#1e4678">Delegate</text>
-    <rect x="710" y="21" width="150" height="48" rx="9" fill="#e5f6f1" stroke="#87c9bb"/>
-    <text x="785" y="51" fill="#125c53">Search &amp; test</text>
-    <rect x="710" y="94" width="150" height="48" rx="9" fill="#e5f6f1" stroke="#87c9bb"/>
-    <text x="785" y="124" fill="#125c53">Reasoning</text>
-    <rect x="710" y="167" width="150" height="48" rx="9" fill="#e5f6f1" stroke="#87c9bb"/>
-    <text x="785" y="197" fill="#125c53">Build modules</text>
+  <g fill="#c1c1c1">
+    <path d="M343 137l10 -5v10z M650 137l-10 -5v10z"/>
+    <path d="M115 220l-5 -10h10z M400 220l-5 -10h10z"/>
+    <path d="M150 385l-5 -10h10z M400 385l-5 -10h10z M650 385l-5 -10h10z"/>
+  </g>
+  <g text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, PingFang SC, Microsoft YaHei, monospace" fill="#eeeeee">
+    <text x="240" y="33" font-size="18" font-weight="600">User request</text>
+    <text x="240" y="81" font-size="18" font-weight="600">T3 Code</text>
+    <text x="240" y="130" font-size="18" font-weight="600">Primary</text>
+    <text x="240" y="155" font-size="16" fill="#c5c5c5">Codex · Medium</text>
+    <text x="750" y="130" font-size="18" font-weight="600">Fallback</text>
+    <text x="750" y="155" font-size="16" fill="#c5c5c5">Gemini · Medium</text>
+    <text x="493" y="130" font-size="15" fill="#c5c5c5">Quota low or restored</text>
+    <text x="493" y="153" font-size="15" fill="#c5c5c5">Switch after the turn</text>
+    <text x="115" y="244" font-size="15" fill="#c5c5c5">Small edit in context</text>
+    <text x="400" y="244" font-size="15" fill="#c5c5c5">Cross-file search / tests / design</text>
+    <text x="115" y="272" font-size="18" font-weight="600">Handle inline</text>
+    <text x="115" y="296" font-size="16" fill="#c5c5c5">Reuse cached context</text>
+    <text x="400" y="272" font-size="18" font-weight="600">budget.py</text>
+    <text x="400" y="330" font-size="18" font-weight="600">T3 delegate_task</text>
+    <text x="400" y="296" font-size="16" fill="#c5c5c5">Check both 5h and weekly quotas</text>
+    <text x="150" y="414" font-size="18" font-weight="600">Search / tests</text>
+    <text x="150" y="442" font-size="16" fill="#c5c5c5">Lightweight Gemini</text>
+    <text x="150" y="470" font-size="16" fill="#c5c5c5">Return &lt;40 lines</text>
+    <text x="400" y="414" font-size="18" font-weight="600">Deep reasoning</text>
+    <text x="400" y="442" font-size="16" fill="#c5c5c5">One High call</text>
+    <text x="400" y="470" font-size="16" fill="#c5c5c5">Close on completion</text>
+    <text x="650" y="414" font-size="18" font-weight="600">Module development</text>
+    <text x="650" y="442" font-size="16" fill="#c5c5c5">Route by quota</text>
+    <text x="650" y="470" font-size="16" fill="#c5c5c5">Close on completion</text>
   </g>
 </svg>
