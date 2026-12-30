@@ -65,7 +65,7 @@ flowchart TD
 
 ### 5-Hour Rate Valve vs. 7-Day Weekly Tank
 
-A 5-hour quota window is **not** a "free coupon you should dump before it resets"—every token spent in a 5-hour window simultaneously drains your 7-day **weekly limit**. That is why `budget-router` **intentionally removes "use-it-or-lose-it" bonus spending** and instead tracks combined burn-rate pressure:
+A 5-hour quota window is a short-term rate limiter sitting on top of a finite 7-day **weekly limit**—every token spent in a 5-hour window counts toward your weekly tank as well. `budget-router` tracks both windows together via combined burn-rate pressure:
 
 ```text
 pressure_5h     = used_5h_fraction / max(0.10, elapsed_5h_fraction)
