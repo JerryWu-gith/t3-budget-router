@@ -149,9 +149,9 @@ def symlink_force(target: pathlib.Path, link_path: pathlib.Path) -> None:
     link_path.symlink_to(target)
 
 
-def role_to_model_selection(role_cfg: dict) -> dict:
-    sel = {"instanceId": role_cfg["provider"], "model": role_cfg["model"]}
-    opts = role_cfg.get("options") or {}
+def model_selection(model_cfg: dict) -> dict:
+    sel = {"instanceId": model_cfg["provider"], "model": model_cfg["model"]}
+    opts = model_cfg.get("options") or {}
     if opts:
         sel["options"] = [{"id": k, "value": v} for k, v in opts.items()]
     return sel
@@ -159,7 +159,7 @@ def role_to_model_selection(role_cfg: dict) -> dict:
 
 def merge_t3_settings() -> None:
     tpl = json.loads(settings_tpl.read_text(encoding="utf-8"))
-    roles = json.loads((skill_dir / "models.json").read_text(encoding="utf-8"))["roles"]
+    cfg = json.loads((skill_dir / "models.json").read_text(encoding="utf-8"))
 
     t3_settings_path.parent.mkdir(parents=True, exist_ok=True)
     data = {}
@@ -172,13 +172,12 @@ def merge_t3_settings() -> None:
         if raw:
             data = json.loads(raw)
 
-    data["defaultModelSelection"] = role_to_model_selection(roles["primary_main"])
-    data["fallbackModelSelection"] = role_to_model_selection(roles["fallback_main"])
+    data["defaultModelSelection"] = model_selection(cfg["main"]["primary"])
+    data["fallbackModelSelection"] = model_selection(cfg["main"]["fallback"])
 
     seed_favs = [
-        {"provider": roles[k]["provider"], "model": roles[k]["model"]}
-        for k in ("primary_main", "fallback_main", "deep_reasoning_offload", "fast_scout_offload")
-        if k in roles
+        {"provider": m["provider"], "model": m["model"]}
+        for m in (*cfg["main"].values(), *cfg["execution"].values())
     ]
     existing_favs = data.get("favorites")
     if not isinstance(existing_favs, list):

@@ -1,77 +1,93 @@
-# T3 Code Dynamic Budget Router V2
+# T3 Code Budget Router
 
-**[English](README.md) | [简体中文](README.zh-CN.md)**
+[English](README.md) · [简体中文](README.zh-CN.md) · [MITNC-1.0](LICENSE)
 
-`MIT + NO CLAUDE (MITNC-1.0)` · `Python 3.9+ Stdlib Only` · `T3 Code`
+Keep one main thread in [T3 Code](https://github.com/pingdotgg/t3code). Reuse its warm context for reasoning, architecture and edits. When a search or a test loop would fill that context with noise, give a temporary task a narrow brief and bring back only the evidence.
 
-A lightweight, model-agnostic quota router and ephemeral context isolation layer for dual-subscription workflows (e.g., **ChatGPT Plus / Codex** + **Google AI Pro / Antigravity**) orchestrated through [T3 Code](https://github.com/pingdotgg/t3code).
+The router uses Python 3.9+ on macOS or Linux. It needs no third-party Python packages or always-on service. Kimi is optional and disabled by default.
 
-## V2 policy
+## How it works
 
-Astra Medium leads. Neon Medium takes over after a short turn when Codex is red and Gemini is verified green or yellow. Architecture reviews use Astra Medium or Carbon Medium, with Neon Medium available when conserving Gemini. The router never raises effort automatically. Manual model selections outside router control are independent.
+```mermaid
+flowchart TD
+    A["One active main thread"] --> B{"Would isolation save tokens or time?"}
+    B -->|No| C["Work inline"]
+    B -->|Yes| D["Check subscription quotas"]
+    D --> E{"Usable subscription?"}
+    E -->|Yes| F["Helium or Luna"]
+    F --> G["One temporary task or independent parallel tasks"]
+    E -->|No| H["Reconsider inline work"]
+    H -->|Safe excerpts only| I["Optional Kimi API"]
+    H -->|Local work possible| C
+    G --> J["Return short evidence and drop temporary context"]
+    I --> J
+    J --> K["Main thread verifies and integrates"]
+    C --> K
+    subgraph Handoff["Separate post-turn check"]
+        direction LR
+        P["Astra Medium"] -->|Codex red and Gemini available| Q["Neon High"]
+        Q -->|Codex recovers| P
+    end
+    K -.-> Handoff
+```
 
-| Work | First choice | Alternatives |
+**Inline** is the default. Compare the cost of briefing, rereading and checking a result with doing the work directly. **Ephemeral** isolates a noisy or self-contained task. **Parallel** runs independent tasks only when they save time. The main thread makes this choice. The script selects a target and returns a concurrency ceiling, never a required task count.
+
+| Codex | Gemini | Temporary execution |
 |---|---|---|
-| Small independent task or lookup | Helium | Luna during Gemini reserve, optional Kimi for excerpts |
-| Large search and noisy test evidence | Helium | Kimi under Gemini pressure, Luna if available |
-| Implementation | Astra Medium | Neon Medium |
-| Both subscriptions exhausted | Skip unavailable work | Kimi for excerpt analysis only |
+| Green | Green | Helium by default |
+| Green | Yellow | Luna |
+| Yellow | Green | Helium |
+| Yellow | Yellow | Lower effective pressure, Helium on ties |
+| Only one pool usable | — | That pool's lightweight model |
+| Neither usable | — | Inline if possible, optional Kimi for approved excerpts |
 
-The quota reader matches exact window IDs, rejects expired snapshots and falls back to recent local Plus rate events for a single-account installation or the Antigravity CLI. A missing reading is unknown. Red means at most 5% remaining, at most 12% with over 25 minutes left, or at most 8% weekly. Reserve Gemini for main work at 25% session or 20% weekly. Carbon needs at least 45% session headroom. Settings live in [models.json](models.json).
+Green and yellow are usable. Red, unknown and explicitly excluded providers are skipped. With both pools green, protect Gemini at or below 25% session or 20% weekly remaining by selecting Luna. The normal limit is two concurrent tasks. Three are allowed only with both pools green, no reserve and no forecast warning. The Kimi path allows one.
 
-Switches take a per-thread lock, require two idle observations and recheck the run, model, quota and context before configuration. A new run or changed selection cancels the attempt. Limits are 36 messages for failover, 24 for return, 80k reported context tokens and 96k sampled message bytes. The worker waits up to about three minutes. See .state/switch-history.jsonl. A new turn can still race the final CLI call. Return normally requires green Codex with at least 65% remaining. A red Gemini pool allows earlier return to green or yellow Codex.
+**Main handoff** is independent of temporary execution. The script schedules a short-lived worker when Codex is red and Gemini is usable. It normally returns to green Codex at 65% remaining or more. If Gemini is red, green or yellow Codex can take over sooner. Neon High is reserved for the main thread.
 
-## Optional Kimi fallback
+The worker locks the thread, waits for two idle observations, rechecks the run, model, quota and context, then verifies the configured model. It stops waiting after about three minutes. Long threads get handoff advice. Default limits are 36 messages for failover, 24 for return, 80,000 reported context tokens and 96,000 sampled message bytes. A new turn can still race the final CLI call. No background monitor runs between checks.
 
-Set KIMI_CN_API_KEY in the execution environment and create .state/kimi.json containing `{"enabled":true}`. For an existing local Hermes China API key, opt in with `{"enabled":true,"hermes_key":true}`. Never commit credentials. Remove the local override to disable. See [SKILL.md](SKILL.md) for the preview and explicit --send step. Only approved matched lines go to Moonshot CN. Review every preview because pattern checks cannot guarantee redaction.
+## Install
 
-Limit each request to 200 explicit files, 24 kB of excerpts and 1,500 output tokens. Two concurrent requests maximum. The local ledger reserves estimated CNY from request bytes plus output capacity, including failed attempts. Defaults are 2 per local day and 30 per month. The rates are planning assumptions, not provider billing guarantees. Use the provider billing dashboard for actual charges. This helper cannot restart an exhausted main session.
+Configure Codex and Antigravity in T3 Code. Check that the model IDs in [models.json](models.json) are available on your account. The scripts use the local `t3` and `agy` CLIs.
 
-## Measuring usage
-
-Run these in the installation directory. The forecast uses account snapshots over 15 and 30 minutes, requiring samples at least five minutes apart in one window. The 300-minute target is a planning horizon. No runtime is guaranteed. The report uses T3's local v23 Codex and v1 Antigravity caches with native thread IDs, omits unkeyed records and deduplicates requests. Unmatched rows can include unrelated clients. Refresh T3 usage first. Internal cache formats may change.
-
-```bash
+```sh
+git clone https://github.com/JerryWu-gith/t3-budget-router.git ~/.agents/skills/budget-router
+cd ~/.agents/skills/budget-router
+./install.sh --with-t3-settings
 python3 budget.py --no-auto-switch
+```
+
+For an existing checkout, run `git pull --ff-only` and rerun the installer. Start a new T3 thread to load updated instructions. The installer links the skill and updates managed blocks in Codex and Gemini instructions. Running without flags installs only the rules and links. `--with-t3-settings` merges model selections, favorites and usage access, backing up settings on first change. `--all` also changes a global Codex High default to Medium. `--uninstall` removes managed rules and skill links and retains T3 settings.
+
+## Compact output
+
+```json
+{"execution_target":{"providerInstanceId":"antigravity","model":"gemini-helium-medium"},"max_parallel":2,"main_switch":"keep_current"}
+```
+
+Pass only an object target to T3's `delegate_task`. A string `"kimi"` selects the local helper. A null target disables delegation. If present, show `append_notice` once. Existing integrations reading `recommended_targets` must switch to this single target. See [SKILL.md](SKILL.md) for the dispatch contract.
+
+```sh
+python3 budget.py --verbose --no-auto-switch
+python3 budget.py --exclude antigravity
 python3 usage_report.py --since "$(date +%F)T00:00"
 python3 -m unittest discover -s tests
 ```
 
-## Deployment
+Use `--exclude` once per failed provider in the same turn. Retry decisions never schedule a main switch. `--refresh` bypasses the Antigravity cache. Red means at most 5% remaining, at most 12% with over 25 minutes to reset, or at most 8% weekly. The router rejects expired readings and may use recent local Plus events in a single-account installation.
 
-### Prerequisites
+Forecasts use account-wide snapshots at least five minutes apart within 15/30-minute windows. The 300-minute planning horizon is not a runtime guarantee. The separate report matches T3 thread IDs to the local Codex and Antigravity caches and deduplicates request IDs. Unmatched rows can include other clients. Unkeyed records are skipped. Cache formats can change. Local state and switch history stay under `.state/`.
 
-- macOS or Linux with **Python 3.9+** (standard library only)
-- [T3 Code](https://github.com/pingdotgg/t3code) with `t3` available on `PATH`
-- **Codex** and **Antigravity** (`agy` CLI v1.6+) configured inside T3 Code
+## Optional Kimi fallback
 
-### Full Installation (Idempotent)
+Set `KIMI_CN_API_KEY` in the execution environment. Create `.state/kimi.json` containing `{"enabled":true}`. To explicitly reuse a local Hermes China API key, use `{"enabled":true,"hermes_key":true}`. Remove the override to disable. Never commit keys.
 
-```bash
-git clone https://github.com/JerryWu-gith/t3-budget-router.git ~/.agents/skills/budget-router
-~/.agents/skills/budget-router/install.sh --all
+```sh
+python3 ~/.agents/skills/budget-router/kimi.py --match 'failure' tests/example.py
 ```
 
-`install.sh --all` performs the following non-destructive steps:
-1. Symlinks the skill directory to `~/.codex/skills/budget-router` and `~/.gemini/config/skills/budget-router`.
-2. Upserts a fenced rule block (`<!-- BEGIN T3-BUDGET-ROUTER --> ... <!-- END T3-BUDGET-ROUTER -->`) into `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md` without modifying existing rules, writes `~/.gemini/config/rules/t3-budget-router.md`, and symlinks rules into existing T3 Antigravity profiles.
-3. Reads `models.json` and merges `defaultModelSelection`, `fallbackModelSelection`, role favorites, and `usageAccess: "allowed"` into `~/.t3/userdata/settings.json` *(creates a one-time `.pre-budget-router.bak` backup)*.
-4. Updates top-level `model_reasoning_effort` from `"high"` to `"medium"` in `~/.codex/config.toml` *(creates a one-time `.pre-budget-router.bak` backup)*.
+Run from the project root with explicit relative paths. Review all previewed paths and lines before adding `--send` to share approved excerpts with Moonshot CN. Filters cannot catch every secret. The helper cannot edit files or take over a thread. If the main model cannot start a turn, the helper can only be invoked manually.
 
-### Selective Install & Uninstall
-
-```bash
-# Install skill symlinks and fenced global rules only
-~/.agents/skills/budget-router/install.sh
-
-# Optional config helpers
-~/.agents/skills/budget-router/install.sh --with-t3-settings
-~/.agents/skills/budget-router/install.sh --with-codex-medium
-
-# Clean uninstall (retains unrelated AGENTS.md / GEMINI.md rules and T3 settings)
-~/.agents/skills/budget-router/install.sh --uninstall
-```
-
-## License
-
-[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) © 2026 JerryWu-gith
+Each request accepts up to 200 files, 24 kB of excerpts and 1,500 output tokens. The local ledger reserves estimated charges even for failed attempts. The default daily and monthly limits are CNY 2 and 30. Rates are planning assumptions. Check actual charges with the provider.

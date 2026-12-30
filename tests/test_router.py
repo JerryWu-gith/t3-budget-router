@@ -30,43 +30,44 @@ class Routing(unittest.TestCase):
         for c in [None, 0, 5, 12, 40, 90]:
             for g in [None, 0, 5, 12, 40, 90]:
                 for ready in (False, True):
-                    result = b.route(CFG, q(c), q(g), ready)
-                    self.assertNotIn("high", json.dumps(result).lower())
-                    for slot, item in result.items():
-                        if item["action"] == "delegate":
-                            provider = item["delegate_target"]["providerInstanceId"]
+                    with self.subTest(c=c, g=g, ready=ready), patch.object(kimi, "ready", return_value=ready) as check:
+                        result = b.route(CFG, q(c), q(g))
+                        target = result["execution_target"]
+                        if max(c or 0, g or 0) > 12:
+                            check.assert_not_called()
+                            provider = target["providerInstanceId"]
                             self.assertGreater((c if provider == "codex" else g) or 0, 12)
-                        if item["action"] == "kimi":
-                            self.assertTrue(ready and slot in ("light", "scout_or_dirty_loop"))
+                            self.assertIn(target["model"], ("gpt-6-luna", "gemini-helium-medium"))
+                        else:
+                            self.assertEqual(target, "kimi" if ready else None)
+                            self.assertEqual(result["max_parallel"], int(ready))
 
-    def test_helium_first(self):
-        for codex in (0, 40, 95):
-            for gemini in (40, 95):
-                for ready in (False, True):
-                    targets = b.route(CFG, q(codex), q(gemini), ready)
-                    for slot in ("light", "scout_or_dirty_loop"):
-                        self.assertEqual(targets[slot]["delegate_target"]["model"], "gemini-helium-medium")
-
-    def test_helium_reserve(self):
-        for gemini in (q(25), q(90, 20), q(None)):
-            targets = b.route(CFG, q(90), gemini, True)
-            self.assertEqual(targets["light"]["delegate_target"]["model"], "gpt-6-luna")
-            self.assertEqual(targets["scout_or_dirty_loop"]["action"], "kimi")
-        targets = b.route(CFG, q(90), q(80), True, risk=True)
-        self.assertEqual(targets["light"]["delegate_target"]["model"], "gemini-helium-medium")
-        self.assertEqual(targets["scout_or_dirty_loop"]["action"], "kimi")
-
-    def test_both_empty(self):
-        r = b.route(CFG, q(0), q(0), True)
-        self.assertEqual(r["light"]["action"], "kimi")
-        self.assertEqual(r["deep_architecture"]["action"], "unavailable")
+    def test_subscription_precedence(self):
+        for c, g, expected in [(90,90,"antigravity"), (90,40,"codex"), (40,90,"antigravity"),
+                               (30,40,"antigravity"), (40,30,"codex"), (40,40,"antigravity"),
+                               (0,40,"antigravity"), (40,0,"codex")]:
+            self.assertEqual(b.route(CFG,q(c),q(g))["execution_target"]["providerInstanceId"],expected)
 
     def test_reserve(self):
-        self.assertEqual(b.route(CFG, q(80), q(99, 11), True)["scout_or_dirty_loop"]["action"], "kimi")
-        self.assertEqual(b.route(CFG, q(90), q(95), True)["scout_or_dirty_loop"]["action"], "delegate")
+        for g in (q(25), q(95, 19), q(None)):
+            target = b.route(CFG, q(90), g)
+            self.assertEqual(target["execution_target"]["model"], "gpt-6-luna")
+            self.assertEqual(target["max_parallel"], 2)
 
-    def test_medium(self):
-        self.assertEqual(b.route(CFG, q(0), q(90), True)["deep_architecture"]["delegate_target"]["model"], "gemini-4-carbon-medium")
+    def test_capacity(self):
+        self.assertEqual(b.route(CFG,q(90),q(90))["max_parallel"],3)
+        self.assertEqual(b.route(CFG,q(90),q(90),risk=True)["max_parallel"],2)
+        self.assertEqual(b.route(CFG,q(90),q(40))["max_parallel"],2)
+
+    def test_retry_order(self):
+        with patch.object(kimi,"ready",return_value=True) as check:
+            self.assertEqual(b.route(CFG,q(90),q(90),["antigravity"])["execution_target"]["model"],"gpt-6-luna")
+            check.assert_not_called()
+            self.assertEqual(b.route(CFG,q(90),q(90),["antigravity","codex"])["execution_target"],"kimi")
+
+    def test_main_models(self):
+        self.assertEqual(CFG["main"]["fallback"]["model"],"gemini-4-neon-high")
+        self.assertEqual(CFG["main"]["primary"]["options"]["reasoningEffort"],"medium")
 
     def test_expired(self):
         with self.assertRaises(ValueError):
@@ -102,13 +103,23 @@ class Routing(unittest.TestCase):
             self.assertEqual(b.decision(INFO, CFG, q(0), q(90), False)["action"], "switch_failed")
 
     def test_switch(self):
-        target = CFG["roles"]["fallback_main"]
+        target = CFG["main"]["fallback"]
         after = dict(INFO, provider=target["provider"], model=target["model"])
         for last, expected in [(INFO, "verified"), (dict(INFO, run_id="new"), "cancelled"), (dict(INFO, pending_requests=1), "cancelled")]:
             with patch.object(b, "inspect_current_thread", side_effect=[INFO, INFO, last, after]), patch.object(b, "quotas", return_value=(q(0),q(90))), patch.object(b.time,"sleep"), patch.object(b.subprocess, "run") as run:
                 run.return_value.returncode = 0
-                self.assertEqual(b.worker(CFG, INFO, ("failover","fallback_main")), expected)
+                self.assertEqual(b.worker(CFG, INFO, ("failover","fallback")), expected)
                 self.assertEqual(run.called, expected == "verified")
+
+    def test_return_restores_medium(self):
+        before = dict(INFO, provider="antigravity", model="gemini-4-neon-high")
+        after = dict(INFO, model="gpt-6.3-astra")
+        with patch.object(b, "inspect_current_thread", side_effect=[before, before, before, after]), \
+                patch.object(b, "quotas", return_value=(q(90), q(40))), \
+                patch.object(b.time, "sleep"), patch.object(b.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(b.worker(CFG, before, ("failback", "primary")), "verified")
+            self.assertIn("reasoningEffort=medium", run.call_args.args[0])
 
     def test_forecast(self):
         with sqlite3.connect(":memory:") as db:
@@ -159,3 +170,33 @@ class Kimi(unittest.TestCase):
         with patch.object(kimi,"key",return_value="x"), patch.object(kimi,"request",side_effect=TimeoutError) as call, self.assertRaises(TimeoutError):
             kimi.summarize(self.cfg, ["hi"],"hi")
         call.assert_called_once()
+
+
+class Output(unittest.TestCase):
+    def run_cli(self, *args):
+        import io
+        import contextlib
+        with tempfile.TemporaryDirectory() as tmp, patch.object(b, "STATE_DIR", pathlib.Path(tmp)), \
+                patch.object(b.sys, "argv", ["budget.py", *args]), \
+                patch.object(b, "quotas", return_value=(q(90), q(90))), \
+                patch.object(b, "inspect_current_thread", return_value=INFO), \
+                contextlib.redirect_stdout(io.StringIO()) as stream:
+            b.main()
+            return json.loads(stream.getvalue())
+
+    def test_compact(self):
+        data = self.run_cli()
+        self.assertEqual(set(data), {"execution_target", "max_parallel", "main_switch"})
+        self.assertEqual(data["main_switch"], "keep_current")
+        self.assertEqual(data["execution_target"]["model"], "gemini-helium-medium")
+
+    def test_verbose(self):
+        data = self.run_cli("--verbose")
+        self.assertIn("forecast", data)
+        self.assertIn("quotas", data)
+
+    def test_failed_provider(self):
+        with patch.object(b, "schedule") as schedule:
+            data = self.run_cli("--exclude", "antigravity")
+            self.assertEqual(data["execution_target"]["model"], "gpt-6-luna")
+            schedule.assert_not_called()

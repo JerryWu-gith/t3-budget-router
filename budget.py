@@ -249,12 +249,12 @@ def classify_zone(quota: Dict[str, Any], policy: Dict[str, Any]) -> str:
     return "green"
 
 
-def to_delegate_target(role_cfg: Dict[str, Any]) -> Dict[str, Any]:
+def to_delegate_target(model_cfg: Dict[str, Any]) -> Dict[str, Any]:
     target: Dict[str, Any] = {
-        "providerInstanceId": role_cfg["provider"],
-        "model": role_cfg["model"],
+        "providerInstanceId": model_cfg["provider"],
+        "model": model_cfg["model"],
     }
-    opts = role_cfg.get("options") or {}
+    opts = model_cfg.get("options") or {}
     if opts:
         target["options"] = [{"id": k, "value": v} for k, v in opts.items()]
     return target
@@ -302,42 +302,32 @@ def forecast(db, provider, quota, target):
     return out
 
 
-def route(cfg, c, g, kimi_ready, risk=False):
-    p, roles = cfg["policy"], cfg["roles"]
+def route(cfg, c, g, excluded=(), risk=False):
+    """Choose one temporary target. The caller may always stay inline."""
+    p = cfg["policy"]
     cz, gz = classify_zone(c, p), classify_zone(g, p)
-    co, go = cz in ("green", "yellow"), gz in ("green", "yellow")
-    reserve = not go or g["window_5h"]["remaining_pct"] <= p["gemini_reserve_pct"] or (
-        g["window_weekly"]["remaining_pct"] <= p["gemini_weekly_reserve_pct"])
-    prefer_g = go and (not co or (not reserve and cz == "yellow" and
-                       get_effective_pressure(g, p) < get_effective_pressure(c, p)))
+    codex = cz in ("green", "yellow") and "codex" not in excluded
+    gemini = gz in ("green", "yellow") and "antigravity" not in excluded
+    if not (codex or gemini):
+        # Only consult the optional paid helper when both subscriptions are out.
+        import kimi
+        if kimi.ready():
+            return {"execution_target": "kimi", "max_parallel": 1}
+        return {"execution_target": None, "max_parallel": 0}
 
-    def leaf(name):
-        if not name:
-            return {"action": "unavailable"}
-        r = roles[name]
-        return dict(action="delegate", label=r["label"], delegate_target=to_delegate_target(r))
-
-    # Codex pressure alone should never divert scouts away from Helium.
-    luna = "fast_scout_codex" if co else None
-    light = luna if reserve else "fast_scout_offload"
-    bulk = None if kimi_ready and (reserve or risk) else light
-
-    def scout(name):
-        if not name and kimi_ready:
-            return {"action": "kimi", "fallback": leaf("fast_scout_codex" if co else None)}
-        result = leaf(name)
-        if kimi_ready:
-            result["fallback"] = {"action": "kimi"}
-        return result
-
-    deep = impl = None
-    if prefer_g:
-        impl = "fallback_main"
-        deep = "deep_reasoning_offload" if not reserve and g["window_5h"]["remaining_pct"] >= p["carbon_min_pct"] else impl
-    elif co:
-        deep, impl = "deep_reasoning_primary", "primary_main"
-    return dict(light=scout(light), scout_or_dirty_loop=scout(bulk),
-                deep_architecture=leaf(deep), isolated_implementation=leaf(impl))
+    use_gemini = gemini
+    reserve = False
+    if codex and gemini:
+        reserve = (g["window_5h"]["remaining_pct"] <= p["gemini_reserve_pct"]
+                   or g["window_weekly"]["remaining_pct"] <= p["gemini_weekly_reserve_pct"])
+        if cz == gz == "yellow":
+            use_gemini = get_effective_pressure(g, p) <= get_effective_pressure(c, p)
+        else:
+            use_gemini = gz == "green" and (cz == "yellow" or not reserve)
+    provider = "antigravity" if use_gemini else "codex"
+    ample = codex and gemini and cz == gz == "green" and not (reserve or risk)
+    return {"execution_target": to_delegate_target(cfg["execution"][provider]),
+            "max_parallel": 3 if ample else 2}
 
 
 def switch_plan(info, c, g, cfg):
@@ -345,12 +335,12 @@ def switch_plan(info, c, g, cfg):
         return None
     p = cfg["policy"]
     cz, gz = classify_zone(c, p), classify_zone(g, p)
-    if info["provider"] == "codex" and cz == "red" and gz in ("green", "yellow"):
-        return "failover", "fallback_main"
-    if info["provider"] == "antigravity" and (
+    if info["provider"] == cfg["main"]["primary"]["provider"] and cz == "red" and gz in ("green", "yellow"):
+        return "failover", "fallback"
+    if info["provider"] == cfg["main"]["fallback"]["provider"] and (
             (cz == "green" and c["window_5h"]["remaining_pct"] >= p["auto_failback_min_codex_remaining_pct"])
             or (gz == "red" and cz in ("green", "yellow"))):
-        return "failback", "primary_main"
+        return "failback", "primary"
     return None
 
 
@@ -379,7 +369,7 @@ def schedule(info, plan):
 
 def worker(cfg, original, plan):
     thread = original["thread_id"]
-    target = cfg["roles"][plan[1]]
+    target = cfg["main"][plan[1]]
     deadline = time.monotonic()+180
     streak = 0
     while time.monotonic() < deadline:
@@ -412,8 +402,8 @@ def decision(info, cfg, c, g, disabled):
     plan = switch_plan(info, c, g, cfg)
     if not plan:
         return {"action": "keep_current"}
-    direction, role = plan
-    target = cfg["roles"][role]
+    direction, destination = plan
+    target = cfg["main"][destination]
     if disabled or not cfg["policy"]["auto_switch_enabled"]:
         return dict(action="manual_only", target=target)
     if not short(info, cfg, direction):
@@ -429,6 +419,9 @@ def decision(info, cfg, c, g, disabled):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--thread-id", default=os.getenv("T3CODE_THREAD_ID"))
+    parser.add_argument("--verbose", action="store_true", help="Include quota, forecast and thread details")
+    parser.add_argument("--exclude", action="append", choices=("codex", "antigravity"), default=[],
+                        help="Skip a failed temporary provider for this decision only")
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--no-auto-switch", action="store_true")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
@@ -447,19 +440,24 @@ def main():
             print(json.dumps(dict(ts=time.time(), thread=args.thread_id, plan=plan, result=result)), file=f)
         return
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        future = pool.submit(inspect_current_thread, args.thread_id, 40) if args.thread_id else None
+        future = pool.submit(inspect_current_thread, args.thread_id, 40) if args.thread_id and not args.exclude else None
         c, g = quotas(cfg["policy"], args.refresh)
         info = future.result() if future else None
     with sqlite3.connect(STATE_DIR/"metrics.db") as db:
         predictions = {name: forecast(db, name, q, cfg["policy"]["target_minutes"])
                        for name, q in (("codex", c), ("antigravity", g))}
-    import kimi
-    ready = kimi.ready()
-    print(json.dumps(dict(version=2, codex_zone=classify_zone(c, cfg["policy"]),
-        antigravity_zone=classify_zone(g, cfg["policy"]), quotas=dict(codex=c, antigravity=g),
-        thread=info, forecast=predictions, kimi_ready=ready,
-        recommended_targets=route(cfg, c, g, ready, predictions["antigravity"].get("at_risk", False)),
-        main_switch=decision(info, cfg, c, g, args.no_auto_switch)), ensure_ascii=False, indent=2))
+    result = route(cfg, c, g, args.exclude, any(v.get("at_risk") for v in predictions.values()))
+    switch = decision(info, cfg, c, g, args.no_auto_switch or bool(args.exclude))
+    result["main_switch"] = switch["action"]
+    if switch.get("append_notice"):
+        result["append_notice"] = switch["append_notice"]
+    if args.verbose:
+        result.update(codex_zone=classify_zone(c, cfg["policy"]),
+                      antigravity_zone=classify_zone(g, cfg["policy"]),
+                      quotas=dict(codex=c, antigravity=g), thread=info,
+                      forecast=predictions, switch_details=switch)
+    print(json.dumps(result, ensure_ascii=False, indent=2 if args.verbose else None,
+                     separators=None if args.verbose else (",", ":")))
 
 
 if __name__ == "__main__":
