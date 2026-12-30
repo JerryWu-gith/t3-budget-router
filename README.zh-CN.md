@@ -2,7 +2,7 @@
 
 **[English](README.md) | [简体中文](README.zh-CN.md)**
 
-`MIT License` · `Python 3.9+ 零依赖` · `T3 Code (Codex + Antigravity)`
+`MIT + NO CLAUDE (MITNC-1.0)` · `Python 3.9+ 零依赖` · `T3 Code (Codex + Antigravity)`
 
 一个面向 **ChatGPT Plus (Codex) + Google AI Pro (Antigravity)** 双订阅用户的极轻量动态配额路由与上下文防火墙工具，基于 [T3 Code](https://github.com/pingdotgg/t3code) 原生能力构建。
 
@@ -147,9 +147,9 @@ t3-budget-router/
 │   └── t3-settings.example.json       # T3 Code settings.json 参考配置
 ├── README.md                          # English documentation
 ├── README.zh-CN.md                    # 中文文档
-└── LICENSE                            # MIT 开源协议
+└── LICENSE                            # MIT + NO CLAUDE 协议 (MITNC-1.0)
 ```
 
-## 开源协议
+## 许可协议
 
-[MIT](LICENSE) © 2026 JerryWu-gith
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) © 2026 JerryWu-gith

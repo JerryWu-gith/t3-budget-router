@@ -2,7 +2,7 @@
 
 **[English](README.md) | [简体中文](README.zh-CN.md)**
 
-`MIT License` · `Python 3.9+ Zero-Dependency` · `T3 Code (Codex + Antigravity)`
+`MIT + NO CLAUDE (MITNC-1.0)` · `Python 3.9+ Zero-Dependency` · `T3 Code (Codex + Antigravity)`
 
 A lightweight, quota-aware dynamic router and context firewall for developers running **ChatGPT Plus (Codex)** + **Google AI Pro (Antigravity)** side by side in [T3 Code](https://github.com/pingdotgg/t3code).
 
@@ -148,9 +148,9 @@ t3-budget-router/
 │   └── t3-settings.example.json       # Reference T3 Code settings.json snippet
 ├── README.md                          # English documentation
 ├── README.zh-CN.md                    # 中文文档
-└── LICENSE                            # MIT License
+└── LICENSE                            # MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
 ## License
 
-[MIT](LICENSE) © 2026 JerryWu-gith
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) © 2026 JerryWu-gith
